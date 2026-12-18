@@ -1,0 +1,29 @@
+# Python 工具配置：ruff（lint）与 mypy（类型检查）。
+# 运行方式见 docs/testing.md；CI 入口见 scripts/test.sh static。
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = [".agent", "build", "data", "frontend"]
+
+[tool.ruff.lint]
+# 先采用基础错误规则：语法、未定义名称、未使用导入/变量等。
+# 更细的风格规则（I/UP/B/SIM 等）等基础规则稳定后再逐步加入。
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# 入口文件需要先设置环境/路径，再导入应用模块；这是有意的顺序。
+"backend/main.py" = ["E402"]
+"scripts/docker_acceptance_smoke.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.11"
+# 类型检查先覆盖接口层和数据模型；核心模块还有约 150 处既有类型问题，
+# 按模块逐步纳入，避免一次改动大量业务代码。
+files = ["backend/models", "backend/api"]
+follow_imports = "silent"
+ignore_missing_imports = true
+check_untyped_defs = true
+show_error_codes = true
+pretty = true
+warn_unused_configs = true

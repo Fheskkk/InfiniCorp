@@ -1,0 +1,146 @@
+/* InfiniCorp 全局样式 - 深色主题 */
+
+:root {
+  /* 背景色系 - 深邃柔和 */
+  --bg-base: #0d1117;
+  --bg-primary: #161b22;
+  --bg-secondary: #1c2128;
+  --bg-tertiary: #21262d;
+  --bg-elevated: #282e36;
+  --bg-input: #0d1117;
+  --bg-hover: #1f242c;
+  --bg-active: #1a3a5c;
+
+  /* 边框 */
+  --border-subtle: #21262d;
+  --border-primary: #30363d;
+  --border-secondary: #3d444d;
+  --border-accent: #388bfd;
+
+  /* 文字 */
+  --text-primary: #e6edf3;
+  --text-secondary: #8b949e;
+  --text-muted: #484f58;
+  --text-accent: #58a6ff;
+  --text-link: #58a6ff;
+
+  /* 智能体配色 - 柔和但可辨识 */
+  --color-pm: #d2a8ff;        /* 产品经理 - 紫 */
+  --color-planner: #7ee787;   /* 规划师 - 绿 */
+  --color-architect: #79c0ff; /* 架构师 - 蓝 */
+  --color-designer: #ffa657;  /* 设计师 - 橙 */
+  --color-developer: #a5d6ff; /* 开发 - 浅蓝 */
+  --color-reviewer: #ffa198;  /* 评审 - 红 */
+
+  /* 状态色 */
+  --status-idle: #484f58;
+  --status-thinking: #d29922;
+  --status-working: #58a6ff;
+  --status-error: #f85149;
+
+  /* 强调色 */
+  --accent-blue: #388bfd;
+  --accent-green: #3fb950;
+  --accent-yellow: #d29922;
+  --accent-red: #f85149;
+  --accent-purple: #a371f7;
+
+  /* 字体 */
+  --font-mono: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans SC', sans-serif;
+  --font-xs: 11px;
+  --font-sm: 12px;
+  --font-base: 13px;
+  --font-lg: 14px;
+  --font-xl: 16px;
+  --font-2xl: 20px;
+
+  /* 间距 */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 20px;
+  --space-2xl: 24px;
+
+  /* 圆角 */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  /* 阴影 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+
+  /* 过渡 */
+  --transition-fast: 0.15s ease;
+  --transition-normal: 0.25s ease;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: var(--font-base);
+  color: var(--text-primary);
+  background: var(--bg-base);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#app {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-primary);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--border-secondary); }
+
+/* 输入框 */
+input, textarea {
+  font-family: var(--font-sans);
+  font-size: var(--font-base);
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md);
+  outline: none;
+  transition: border-color var(--transition-fast);
+}
+input:focus, textarea:focus {
+  border-color: var(--border-accent);
+}
+
+/* 按钮 */
+button {
+  font-family: var(--font-sans);
+  font-size: var(--font-base);
+  cursor: pointer;
+  border: none;
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-lg);
+  transition: all var(--transition-fast);
+}
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 选中文字颜色 */
+::selection {
+  background: rgba(56, 139, 253, 0.3);
+  color: var(--text-primary);
+}

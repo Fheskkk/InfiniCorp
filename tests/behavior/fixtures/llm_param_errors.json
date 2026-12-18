@@ -1,0 +1,299 @@
+[
+ {
+  "id": "00",
+  "provider": "OpenAI o1-preview (chat/completions)",
+  "status": 400,
+  "param": "max_tokens",
+  "expected_fix": "rename",
+  "body": "{\"error\": {\"message\": \"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.\", \"type\": \"invalid_request_error\", \"param\": \"max_tokens\", \"code\": \"unsupported_parameter\"}}",
+  "source_url": "https://github.com/simonw/llm/issues/724"
+ },
+ {
+  "id": "01",
+  "provider": "OpenAI-compatible endpoint, gpt-5, 'Unsupported value' form",
+  "status": 400,
+  "param": "temperature",
+  "expected_fix": "drop",
+  "body": "{\"error\": {\"message\": \"Unsupported value: 'temperature' does not support 0.5 with this model. Only the default (1) value is supported.\", \"type\": \"invalid_request_error\", \"param\": \"temperature\", \"code\": \"unsupported_value\"}}",
+  "source_url": "https://github.com/zammad/zammad/issues/6060"
+ },
+ {
+  "id": "02",
+  "provider": "Azure OpenAI o4-mini (status not printed in source, 400 inferred)",
+  "status": 400,
+  "param": "top_p",
+  "expected_fix": "drop",
+  "body": "{\"error\": {\"message\": \"Unsupported parameter: 'top_p' is not supported with this model.\", \"type\": \"invalid_request_error\", \"param\": \"top_p\", \"code\": \"unsupported_parameter\"}}",
+  "source_url": "https://github.com/chatboxai/chatbox/issues/2411"
+ },
+ {
+  "id": "03",
+  "provider": "Azure OpenAI o3-mini through LiteLLM (error.code null)",
+  "status": 400,
+  "param": "temperature",
+  "expected_fix": "drop",
+  "body": "{ \"error\": { \"message\": \"Unsupported parameter: 'temperature' is not supported with this model.\", \"type\": \"invalid_request_error\", \"param\": \"temperature\", \"code\": null } }",
+  "source_url": "https://github.com/BerriAI/litellm/issues/13327"
+ },
+ {
+  "id": "04",
+  "provider": "OpenAI-compatible relay, gpt-5-mini (message string only, status inferred 400)",
+  "status": 400,
+  "param": "presence_penalty",
+  "expected_fix": "drop",
+  "body": "Unsupported parameter: 'presence_penalty' is not supported with this model. (request id: 20250809133359361279881q1VKj3Mz) (request id: 202508091334338662513UCxdMNEp)",
+  "source_url": "https://github.com/nextai-translator/nextai-translator/issues/1781"
+ },
+ {
+  "id": "05",
+  "provider": "Azure OpenAI gpt-4o, rename rejected (SDK repr, param null)",
+  "status": 400,
+  "param": "max_completion_tokens",
+  "expected_fix": "none",
+  "body": "BadRequestError: Error code: 400 - {'error': {'message': 'Unrecognized request argument supplied: max_completion_tokens', 'type': 'invalid_request_error', 'param': None, 'code': None}}",
+  "source_url": "https://github.com/openai/openai-python/issues/1724"
+ },
+ {
+  "id": "06",
+  "provider": "OpenAI-compatible relay in front of o1 (stream cannot be fixed by dropping a field)",
+  "status": 400,
+  "param": "stream",
+  "expected_fix": "none",
+  "body": "{\"error\":{\"message\":\"Unsupported value: 'stream' does not support true with this model. Only the default (false) value is supported. (request id: 202409210905172535451920nkD7l6j) (request id: 20240921210516980735533ipJvo1yK) (request id: 20240921210516931134794Yvyhulv4) (request id: 2024092121051685044612833J0l3AL)\",\"type\":\"invalid_request_error\",\"param\":\"stream\",\"code\":\"unsupported_value\"}}",
+  "source_url": "https://github.com/langgenius/dify/issues/8615"
+ },
+ {
+  "id": "07",
+  "provider": "Anthropic Messages API native, Claude Opus 4.7",
+  "status": 400,
+  "param": "temperature",
+  "expected_fix": "drop",
+  "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"`temperature` is deprecated for this model.\"},\"request_id\":\"req_011CaHq59TmzhLUomjhirFkP\"}",
+  "source_url": "https://github.com/BerriAI/litellm/pull/26246"
+ },
+ {
+  "id": "08",
+  "provider": "Anthropic OpenAI-compat endpoint, Claude Sonnet 5",
+  "status": 400,
+  "param": "temperature",
+  "expected_fix": "drop",
+  "body": "{\"error\":{\"code\":\"invalid_request_error\",\"message\":\"`temperature` is deprecated for this model.\",\"type\":\"invalid_request_error\",\"param\":null}}",
+  "source_url": "https://github.com/altic-dev/FluidVoice/issues/535"
+ },
+ {
+  "id": "09",
+  "provider": "Anthropic Messages API native via LiteLLM passthrough, Sonnet 4.5 (two fields named)",
+  "status": 400,
+  "param": "temperature,top_p",
+  "expected_fix": "drop",
+  "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"`temperature` and `top_p` cannot both be specified for this model. Please use only one.\"},\"request_id\":\"req_011CTfrnTsra8hsUuM24BzEC\"}",
+  "source_url": "https://github.com/BerriAI/litellm/issues/15097"
+ },
+ {
+  "id": "10",
+  "provider": "Anthropic Opus 4.6 with thinking via LiteLLM (three message strings listed together, envelope not captured)",
+  "status": 400,
+  "param": "temperature,top_p,top_k",
+  "expected_fix": "drop",
+  "body": "`temperature` may only be set to 1 when thinking is enabled or in adaptive mode.\n`top_p` must be greater than or equal to 0.95 or unset when thinking is enabled or in adaptive mode.\n`top_k` must be unset when thinking is enabled or in adaptive mode.",
+  "source_url": "https://github.com/BerriAI/litellm/issues/42886"
+ },
+ {
+  "id": "11",
+  "provider": "LiteLLM proxy in front of Claude Opus 4.5 (Python dict repr, upstream JSON nested in message)",
+  "status": 400,
+  "param": "temperature,top_p",
+  "expected_fix": "drop",
+  "body": "{'error': {'message': '{\"message\":\"`temperature` and `top_p` cannot both be specified for this model. Please use only one.\"}. Received Model Group=claude-opus-4-5-20251101\\nAvailable Model Group Fallbacks=None', 'type': 'None', 'param': 'None', 'code': '400'}}",
+  "source_url": "https://github.com/SalesforceAIResearch/MCP-Universe/issues/49"
+ },
+ {
+  "id": "12",
+  "provider": "OpenRouter in front of Anthropic Opus 5.5 (name only inside metadata.raw; tool_choice is outside the adjustable set; literal '...' as printed by pydantic-ai)",
+  "status": 400,
+  "param": "tool_choice",
+  "expected_fix": "none",
+  "body": "{'message': 'Provider returned error', 'code': 400, 'metadata': {'raw': '{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"tool_choice: type \"tool\" and \"any\" are not supported for this model.\"}}', ...}}",
+  "source_url": "https://github.com/pydantic/pydantic-ai/issues/8675"
+ },
+ {
+  "id": "13",
+  "provider": "new-api-style relay in front of Claude Opus 4.7 (promotional vendor page)",
+  "status": 400,
+  "param": "top_p",
+  "expected_fix": "drop",
+  "body": "{\"error\":{\"message\":\"`top_p` is deprecated for this model. (request id: 2026041710272833839070248926770)\",\"type\":\"<nil>\"}}",
+  "source_url": "https://help.apiyi.com/en/claude-code-opus-4-7-top-p-deprecated-error-fix-en.html"
+ },
+ {
+  "id": "14",
+  "provider": "Bedrock Access Gateway shown by Open WebUI, Claude Sonnet 4.5 (plain text)",
+  "status": 400,
+  "param": "temperature,top_p",
+  "expected_fix": "drop",
+  "body": "400: An error occurred (ValidationException) when calling the ConverseStream operation: The model returned the following errors: `temperature` and `top_p` cannot both be specified for this model. Please use only one.",
+  "source_url": "https://github.com/open-webui/open-webui/issues/17922"
+ },
+ {
+  "id": "15",
+  "provider": "Bedrock via LiteLLM, Claude 3.7 Sonnet with thinking (status inferred 400 from exception type)",
+  "status": 400,
+  "param": "temperature",
+  "expected_fix": "drop",
+  "body": "litellm.BadRequestError: BedrockException - validationException {\"message\":\"The model returned the following errors: temperature may only be set to 1 when thinking is enabled.\"}",
+  "source_url": "https://github.com/cline/cline/issues/2712"
+ },
+ {
+  "id": "16",
+  "provider": "Moonshot Kimi K2.5 (SDK repr; on api.kimi.com/coding the 400 persisted even with temperature omitted)",
+  "status": 400,
+  "param": "temperature",
+  "expected_fix": "drop",
+  "body": "Error code: 400 - {'error': {'message': 'invalid temperature: only 1 is allowed for this model', 'type': 'invalid_request_error'}}",
+  "source_url": "https://github.com/NousResearch/hermes-agent/issues/12835"
+ },
+ {
+  "id": "17",
+  "provider": "DeepSeek deepseek-reasoner (Jan 2025 report; current docs say silently ignored)",
+  "status": 400,
+  "param": "temperature",
+  "expected_fix": "drop",
+  "body": "400 deepseek-reasoner does not support the parameter `temperature`",
+  "source_url": "https://github.com/cline/cline/issues/1348"
+ },
+ {
+  "id": "18",
+  "provider": "ChatGPT Codex backend seen in a gateway log (no error object)",
+  "status": 400,
+  "param": "temperature",
+  "expected_fix": "drop",
+  "body": "{\"detail\":\"Unsupported parameter: temperature\"}",
+  "source_url": "https://github.com/luqman-v1/9router-go/pull/287"
+ },
+ {
+  "id": "19",
+  "provider": "Alibaba DashScope compat mode, qwen-max (range violation)",
+  "status": 400,
+  "param": "max_tokens",
+  "expected_fix": "none",
+  "body": "{\"error\":{\"code\":\"invalid_parameter_error\",\"param\":null,\"message\":\"<400> InternalError.Algo.InvalidParameter: Range of max_tokens should be [1, 8192]\",\"type\":\"invalid_request_error\"},\"id\":\"chatcmpl-4b638ae7-4858-966f-95f5-08cbea6ffe34\",\"request_id\":\"4b638ae7-4858-966f-95f5-08cbea6ffe34\"}",
+  "source_url": "https://github.com/musistudio/claude-code-router/issues/184"
+ },
+ {
+  "id": "20",
+  "provider": "Volcengine Ark, Kimi K2.5 on coding endpoint (limit violation, error.param filled)",
+  "status": 400,
+  "param": "max_tokens",
+  "expected_fix": "none",
+  "body": "Error code: 400 - {'error': {'code': 'InvalidParameter', 'message': 'The parameter `max_tokens` specified in the request is not valid: integer above maximum value, expected a value <= 32768, but got 50000 instead. Request id: 0217710335433517d66892265258d8a5511543a67713e2f915196', 'param': 'max_tokens', 'type': 'BadRequest'}}",
+  "source_url": "https://github.com/MoonshotAI/kimi-cli/discussions/1149"
+ },
+ {
+  "id": "21",
+  "provider": "MiniMax-M3 via relay (limit violation; 'max tokens' has a space)",
+  "status": 400,
+  "param": "max_tokens",
+  "expected_fix": "none",
+  "body": "invalid params, model[MiniMax-M3] does not support max tokens > 524288",
+  "source_url": "https://github.com/earendil-works/pi/pull/8784"
+ },
+ {
+  "id": "22",
+  "provider": "Zhipu GLM code 1210, context overflow (body cut at end of message in source)",
+  "status": 400,
+  "param": "none named",
+  "expected_fix": "none",
+  "body": "Error code: 400 - {'error': {'code': '1210','message': \"API 调用参数有误，请检查文档。Requested token count exceeds the model's maximum context length of 25480 tokens. You requested a total of 25515 tokens: 22515 tokens from the input messages and 3000 tokens for the completion. Please reduce the number of tokens in the input messages or the completion to fit within the limit.",
+  "source_url": "https://github.com/zai-org/Open-AutoGLM/issues/195"
+ },
+ {
+  "id": "23",
+  "provider": "Google Gemini OpenAI-compat endpoint (generic INVALID_ARGUMENT, JSON array body)",
+  "status": 400,
+  "param": "none named",
+  "expected_fix": "none",
+  "body": "[{'error': {'code': 400, 'message': 'Request contains an invalid argument.', 'status': 'INVALID_ARGUMENT'}}]",
+  "source_url": "https://discuss.ai.google.dev/t/structured-output-optional-fields-dont-work-in-openai-sdk-compatibility-mode/82329"
+ },
+ {
+  "id": "24",
+  "provider": "vLLM 0.20.x, context overflow (error.param is input_tokens, text says output tokens)",
+  "status": 400,
+  "param": "input_tokens",
+  "expected_fix": "none",
+  "body": "{\"error\":{\"message\":\"This model's maximum context length is 262144 tokens. However, you requested 128000 output tokens and your prompt contains at least 134145 input tokens, for a total of at least 262145 tokens. Please reduce the length of the input prompt or the number of requested output tokens. (parameter=input_tokens, value=134145)\",\"type\":\"BadRequestError\",\"param\":\"input_tokens\",\"code\":400}}",
+  "source_url": "https://github.com/vllm-project/vllm/issues/42474"
+ },
+ {
+  "id": "25",
+  "provider": "vLLM 2024 build, top_p range violation (SDK dict repr)",
+  "status": 400,
+  "param": "top_p",
+  "expected_fix": "none",
+  "body": "{'object': 'error', 'message': 'top_p must be in (0, 1], got 0.0.', 'type': 'BadRequestError', 'param': None, 'code': 400}",
+  "source_url": "https://github.com/microsoft/TaskWeaver/issues/335"
+ },
+ {
+  "id": "26",
+  "provider": "vLLM 0.4.2, unknown extra fields (current vLLM ignores them)",
+  "status": 400,
+  "param": "port,url",
+  "expected_fix": "none",
+  "body": "{\"object\":\"error\",\"message\":\"[{'type': 'extra_forbidden', 'loc': ('body', 'port'), 'msg': 'Extra inputs are not permitted', 'input': 443}, {'type': 'extra_forbidden', 'loc': ('body', 'url'), 'msg': 'Extra inputs are not permitted', 'input': ['localhost:443']}]\",\"type\":\"BadRequestError\",\"param\":null,\"code\":400}",
+  "source_url": "https://github.com/stanfordnlp/dspy/issues/974"
+ },
+ {
+  "id": "27",
+  "provider": "Ollama 0.17.5 /v1/chat/completions (status 400 shown by a separate opencode report)",
+  "status": 400,
+  "param": "tools",
+  "expected_fix": "none",
+  "body": "{\"error\":{\"message\":\"registry.ollama.ai/library/mymodel:latest does not support tools\",\"type\":\"api_error\",\"param\":null,\"code\":null}}",
+  "source_url": "https://github.com/ollama/ollama/issues/14593"
+ },
+ {
+  "id": "28",
+  "provider": "llama.cpp server build 4369 without --jinja (HTTP 500)",
+  "status": 500,
+  "param": "tools",
+  "expected_fix": "none",
+  "body": "{\"code\":500,\"message\":\"Unsupported param: tools\",\"type\":\"server_error\"}",
+  "source_url": "https://github.com/ggml-org/llama.cpp/issues/10920"
+ },
+ {
+  "id": "29",
+  "provider": "Text Generation Inference 1.4.1 (422 taken from router source; error is a plain string)",
+  "status": 422,
+  "param": "top_p",
+  "expected_fix": "none",
+  "body": "{\"error\":\"Input validation error: 'top_p' must be > 0.0 and < 1.0\",\"error_type\":\"validation\"}",
+  "source_url": "https://github.com/huggingface/text-generation-inference/issues/1582"
+ },
+ {
+  "id": "30",
+  "provider": "LM Studio local server (message 'Invalid', name only in error.param)",
+  "status": 400,
+  "param": "tools.13.type",
+  "expected_fix": "none",
+  "body": "{\"error\":{\"code\":\"invalid_string\",\"message\":\"Invalid\",\"param\":\"tools.13.type\",\"type\":\"invalid_request_error\"}}",
+  "source_url": "https://github.com/lmstudio-ai/lms/issues/537"
+ },
+ {
+  "id": "31",
+  "provider": "SGLang chat-template error",
+  "status": 400,
+  "param": "none named",
+  "expected_fix": "none",
+  "body": "{\"object\":\"error\",\"message\":\"'dict object' has no attribute 'name'\",\"type\":\"BadRequest\",\"param\":null,\"code\":400}",
+  "source_url": "https://github.com/sgl-project/sglang/issues/15524"
+ },
+ {
+  "id": "32",
+  "provider": "Azure AI Foundry Mistral Ministral-3B, renamed field rejected (HTTP 422)",
+  "status": 422,
+  "param": "max_completion_tokens",
+  "expected_fix": "none",
+  "body": "{\n  \"error\": {\n    \"code\": \"Invalid input\",\n    \"message\": \"{\\\"detail\\\":[{\\\"type\\\":\\\"extra_forbidden\\\",\\\"loc\\\":[\\\"body\\\",\\\"max_completion_tokens\\\"],\\\"msg\\\":\\\"Extra inputs are not permitted\\\",\\\"input\\\":256}]}\",\n    \"status\": 422\n  }\n}",
+  "source_url": "https://github.com/pydantic/pydantic-ai/issues/6593"
+ }
+]

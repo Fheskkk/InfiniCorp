@@ -1,0 +1,25 @@
+# ===== 密钥（必须忽略）=====
+# .env 含真实 API 密钥，不入库；模板见 .env.example
+.env
+
+# ===== Python 缓存 =====
+__pycache__/
+*.py[cod]
+/.pytest_cache/
+/.ruff_cache/
+/.mypy_cache/
+
+# ===== 构建产物 / 可重建文件 =====
+/build/
+/frontend/dist/
+node_modules/
+
+# ===== 运行时数据（保留空目录，内容不入库）=====
+/data/*
+!/data/.gitkeep
+
+# ===== 仅本地保留，不随公开仓库分发 =====
+/CLAUDE.md
+/AGENTS.md
+/.agent/
+/start.sh

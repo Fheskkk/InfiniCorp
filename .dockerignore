@@ -1,0 +1,5 @@
+# 构建上下文瘦身：CI 镜像只 COPY requirements*.txt，其它一律不进 tar
+*
+!requirements.txt
+!requirements-dev.txt
+!docker/ci/Dockerfile

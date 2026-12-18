@@ -1,0 +1,7 @@
+# 项目自治运行时镜像只拷贝后端源码与运行依赖。
+# BuildKit 会优先使用与 Dockerfile 同名的这个忽略文件，不使用仓库根 .dockerignore
+# （后者是给 CI 镜像瘦身用的，排除了 backend/）。
+*
+!requirements.txt
+!backend
+!backend/**

@@ -1,0 +1,6 @@
+# CI / 测试专用依赖（生产部署不需要）
+# 版本与开发机 conda 环境 test 对齐，保证本地与 CI 跑出同一套结果
+pytest==9.1.1
+pytest-asyncio==1.4.0
+ruff==0.17.7
+mypy==2.4.1
