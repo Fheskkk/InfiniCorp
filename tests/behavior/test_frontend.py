@@ -69,12 +69,52 @@ def test_clone_out_body(api_src):
 # ─── / WS 契约 ─────────────────────────────────
 
 def test_downlink_frame_set_matches_s014(socket_src):
-    """下行帧分支集合恰好 = 7 种（init/chat/blackboard_update/bb_entry/agent_status/tool_call_start/tool_call_done）"""
+    """下行帧分支集合恰好 = 11 种（含执行进度、进度增量、Leader 状态与产品状态）"""
     cases = set(re.findall(r"case '(\w+)':", socket_src))
     assert cases == {
         "init", "chat", "blackboard_update", "bb_entry",
         "agent_status", "tool_call_start", "tool_call_done",
+        "execution_update", "execution_delta", "leader_status", "product_update",
     }
+
+
+def test_leader_progress_ui_and_retry_contract(api_src, socket_src):
+    """发消息后能看到 Leader 正在做什么、已用时间和步骤；失败有重试入口，完成可在后台提醒"""
+    chat = _read("frontend/src/components/ChatPanel.vue")
+    run_card = _read("frontend/src/components/LeaderRunCard.vue")
+    strip = _read("frontend/src/components/LiveActivityStrip.vue")
+    workspace = _read("frontend/src/components/ProjectWorkspace.vue")
+
+    # 发送即显示用户消息，并带上客户端消息标识用于回显合并
+    assert "client_message_id" in socket_src
+    assert "发送中" in chat and "重新发送" in chat
+    assert "executions" in socket_src and "execution_update" in socket_src
+    assert "execution_delta" in socket_src and "leader_status" in socket_src
+    assert "product_update" in socket_src
+
+    # Leader 处理卡片：阶段、已用时、可展开步骤、流式草稿
+    assert "LeaderRunCard" in chat and "LiveActivityStrip" in chat
+    for needle in ("已用时", "处理过程", "正在生成回复", "查看详情", "aria-expanded"):
+        assert needle in run_card, f"处理卡片缺少用户可见信息：{needle}"
+    assert "正在处理：" in strip
+
+    # 失败明确提示并支持重试；重试期间禁用，成功后不再重复重试
+    assert "execution_failure" in chat and "failure-card" in chat
+    assert "重试" in chat and "重试中…" in chat and "已重新处理" in chat
+    assert "retryExecution" in api_src
+    assert "executions/${executionId}/retry" in api_src
+    assert "method: 'POST'" in api_src
+    assert "leaderApi.retryExecution" in workspace
+    assert 'role="alert"' in chat
+    assert ":executions=\"executions\"" in workspace and "@retry=\"onRetry\"" in workspace
+
+    # 顶部状态实时更新，产品状态可实时刷新；完成提醒可开关
+    assert "socketLeaderState" in workspace
+    assert "productInfo" in workspace and "product_update" in socket_src
+    assert "完成提醒" in workspace
+    assert "Notification" in workspace
+    assert "infinicorp.notifyOnDone" in workspace
+    assert "onExecutionFinished" in socket_src
 
 def test_uplink_frames(socket_src):
     """群聊发 chat，私聊发 direct_chat + id_card；连接路径 /ws/{projectId}，切项目先断后连"""

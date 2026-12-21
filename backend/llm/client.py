@@ -1,5 +1,6 @@
 """LLM 客户端 - 封装 OpenAI 兼容 API 调用"""
 
+import inspect
 import os
 import json
 import openai
@@ -166,6 +167,102 @@ class LLMClient:
             }
 
         return message.content or ""
+
+    async def chat_with_tools_stream(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        temperature: float = 0.7,
+        max_tokens: int = 2048,
+        on_text_delta=None,
+    ) -> Union[str, dict]:
+        """流式带工具调用对话：正文增量实时回调，返回与 chat_with_tools 相同结构。"""
+        stream = await self._create(
+            model=self.model,
+            messages=messages,
+            tools=tools,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+        )
+        content_parts: list[str] = []
+        tool_parts: dict[int, dict] = {}
+        next_index = 0
+        try:
+            async for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                delta = getattr(choice, "delta", None)
+                if delta is None:
+                    continue
+                text = getattr(delta, "content", None)
+                if text:
+                    content_parts.append(text)
+                    if on_text_delta is not None:
+                        callback_result = on_text_delta(text)
+                        if inspect.isawaitable(callback_result):
+                            await callback_result
+                delta_calls = getattr(delta, "tool_calls", None) or []
+                for tc in delta_calls:
+                    index = getattr(tc, "index", None)
+                    if index is None:
+                        index = next_index
+                        next_index += 1
+                    else:
+                        next_index = max(next_index, index + 1)
+                    entry = tool_parts.get(index)
+                    if entry is None:
+                        entry = {"id": None, "name": "", "arguments": ""}
+                        tool_parts[index] = entry
+                    call_id = getattr(tc, "id", None)
+                    if call_id:
+                        entry["id"] = call_id
+                    function = getattr(tc, "function", None)
+                    if function is not None:
+                        name_piece = getattr(function, "name", None)
+                        if name_piece:
+                            entry["name"] += name_piece
+                        arg_piece = getattr(function, "arguments", None)
+                        if arg_piece:
+                            entry["arguments"] += arg_piece
+        finally:
+            await self._close_stream(stream)
+
+        content = "".join(content_parts)
+        if tool_parts:
+            tool_calls = []
+            for index in sorted(tool_parts):
+                entry = tool_parts[index]
+                raw_args = entry["arguments"] or "{}"
+                parsed_args = self._parse_tool_arguments(raw_args)
+                tool_calls.append({
+                    "id": entry["id"] or f"call_{index}",
+                    "type": "function",
+                    "function": {
+                        "name": entry["name"],
+                        "arguments": parsed_args,
+                        "_raw_arguments": raw_args,
+                    },
+                })
+            return {"tool_calls": tool_calls, "content": content}
+        return content
+
+    @staticmethod
+    async def _close_stream(stream) -> None:
+        """安全关闭流对象，避免关闭异常掩盖原始错误。"""
+        close = getattr(stream, "close", None)
+        if not callable(close):
+            close = getattr(stream, "aclose", None)
+        if not callable(close):
+            return
+        try:
+            close_result = close()
+            if inspect.isawaitable(close_result):
+                await close_result
+        except Exception as exc:
+            print(f"[LLM] 关闭流失败: {exc}")
 
     @staticmethod
     def _parse_tool_arguments(raw_args: str) -> dict:

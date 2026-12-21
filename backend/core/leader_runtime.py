@@ -546,6 +546,15 @@ class LeaderRuntime(RuntimeAgent):
         # 容器项目通过宿主受控接口访问全局人才库；宿主项目为 None，走本地路径
         self.host_bridge = None
 
+    async def _apply_leader_status(self, state: str) -> None:
+        """统一更新 Leader 运行状态；有项目运行时时同步广播给前端。"""
+        if self.project_runtime is not None and hasattr(
+            self.project_runtime, "set_leader_status"
+        ):
+            await self.project_runtime.set_leader_status(state)
+        elif self.project_manager is not None:
+            await self.project_manager.update_leader_status(self.project_id, state)
+
     async def _ask_llm(self, prompt: str) -> str:
         """调用模型；失败时返回空串，由调用方走可读的兜底回复。
 
@@ -583,7 +592,7 @@ class LeaderRuntime(RuntimeAgent):
         """Leader 决定继续推进已完成的项目：状态置回 active、运行状态 working。"""
         if self.project_manager is not None:
             await self.project_manager.update_project_status(self.project_id, "active")
-            await self.project_manager.update_leader_status(self.project_id, "working")
+            await self._apply_leader_status("working")
         await self.activity_log.append(
             self.project_id,
             "leader_decision",
@@ -601,7 +610,7 @@ class LeaderRuntime(RuntimeAgent):
         """
         if self.project_manager is not None:
             await self.project_manager.update_project_status(self.project_id, "completed")
-            await self.project_manager.update_leader_status(self.project_id, "completed")
+            await self._apply_leader_status("completed")
         content = render_completion_report(report)
         await self.activity_log.append(
             self.project_id,
@@ -618,7 +627,7 @@ class LeaderRuntime(RuntimeAgent):
         if state not in ("working", "waiting_user"):
             return {"success": False, "error": f"不支持的状态: {state}"}
         if self.project_manager is not None:
-            await self.project_manager.update_leader_status(self.project_id, state)
+            await self._apply_leader_status(state)
         await self.activity_log.append(
             self.project_id,
             "leader_decision",

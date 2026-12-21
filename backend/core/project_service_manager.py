@@ -317,23 +317,60 @@ class ProjectServiceManager:
     async def chat(
         self, project_id: str, content: str, chat_type: str = "group",
         attachments: Optional[list] = None,
+        client_message_id: Optional[str] = None,
     ) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).chat(
                 content, chat_type, attachments,
+                client_message_id=client_message_id,
             )
+        payload = {
+            "content": content, "chat_type": chat_type,
+            "attachments": list(attachments or []),
+        }
+        if client_message_id is not None:
+            payload["client_message_id"] = client_message_id
         response = await self._client(project_id).post(
-            "/internal/chat", json={
-                "content": content, "chat_type": chat_type,
-                "attachments": list(attachments or []),
-            },
+            "/internal/chat", json=payload,
         )
+        return response.json()
+
+    async def get_live_state(self, project_id: str) -> dict:
+        await self.ensure_started(project_id)
+        if project_id in self._services:
+            return await self._service(project_id).get_live_state()
+        response = await self._client(project_id).get("/internal/live-state")
+        if response.status_code < 400:
+            return response.json()
+        # 兼容尚未重建、还没提供实时状态接口的旧项目容器：用 Leader 状态兜底
+        leader_state = "working"
+        try:
+            leader_response = await self._client(project_id).get("/internal/leader")
+            if leader_response.status_code < 400:
+                leader_state = leader_response.json().get("state") or "working"
+        except Exception:
+            pass
+        return {"leader_state": leader_state, "executions": []}
+
+    async def retry_execution(self, project_id: str, execution_id: str) -> dict:
+        await self.ensure_started(project_id)
+        if project_id in self._services:
+            return await self._service(project_id).retry_execution(execution_id)
+        response = await self._client(project_id).post(
+            f"/internal/executions/{execution_id}/retry"
+        )
+        if response.status_code >= 400:
+            return {
+                "error": _error_detail(response.content, "重试失败"),
+                "status_code": response.status_code,
+            }
         return response.json()
 
     async def chat_direct(
         self, project_id: str, id_card: str, content: str,
         attachments: Optional[list] = None,
+        client_message_id: Optional[str] = None,
     ) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
@@ -342,11 +379,15 @@ class ProjectServiceManager:
                 return {"error": "只能与项目 Leader 对话", "status_code": 400}
             return {"result": await runtime.leader_chat_direct(
                 id_card, content, attachments,
+                client_message_id=client_message_id,
             )}
+        payload = {
+            "content": content, "attachments": list(attachments or []),
+        }
+        if client_message_id is not None:
+            payload["client_message_id"] = client_message_id
         response = await self._client(project_id).post(
-            "/internal/chat/direct", json={
-                "content": content, "attachments": list(attachments or []),
-            },
+            "/internal/chat/direct", json=payload,
         )
         return response.json()
 

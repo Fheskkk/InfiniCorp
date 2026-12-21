@@ -83,6 +83,7 @@ class UserInput(BaseModel):
     """用户输入"""
     content: str = ""
     attachments: list[dict] = []
+    client_message_id: Optional[str] = None
 
 
 class WSMessage(BaseModel):

@@ -12,6 +12,11 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
+from backend.core.execution_progress import (
+    ExecutionProgress,
+    result_failed,
+    visible_reply_draft,
+)
 from backend.core.leader_budget import BudgetExhaustedError
 from backend.core.leader_runtime import (
     LEADER_ROUND_ACTION_LIMIT,
@@ -31,11 +36,14 @@ def _now() -> str:
 
 
 def _failed(result: str) -> bool:
-    try:
-        data = json.loads(result)
-    except (TypeError, ValueError):
-        return False
-    return isinstance(data, dict) and bool(data.get("error"))
+    return result_failed(result)
+
+
+def _preview(text: str, limit: int = 120) -> str:
+    compact = " ".join((text or "").split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 1] + "…"
 
 
 class AgentExecutionEngine:
@@ -53,6 +61,7 @@ class AgentExecutionEngine:
         self._pump_lock = asyncio.Lock()
         self._lease_task: Optional[asyncio.Task] = None
         self.started = True
+        self._progress = ExecutionProgress(runtime)
         self.tool_broker = ExecutionToolBroker(runtime)
         from backend.core.blackboard_tasks import BlackboardTaskService
 
@@ -134,6 +143,19 @@ class AgentExecutionEngine:
             (execution_id, self.project_id, agent_id, event_id, trigger_type, prompt, now),
         )
         await self.db.commit()
+        await self._progress.register_queued(
+            {
+                "execution_id": execution_id,
+                "project_id": self.project_id,
+                "agent_id": agent_id,
+                "trigger_type": trigger_type,
+                "status": "queued",
+                "created_at": now,
+                "started_at": None,
+                "finished_at": None,
+            },
+            metadata or {},
+        )
         if wait:
             self._waiters[execution_id] = asyncio.get_running_loop().create_future()
         await self._pump()
@@ -146,6 +168,87 @@ class AgentExecutionEngine:
             "SELECT * FROM agent_executions WHERE execution_id = ? AND project_id = ?",
             (execution_id, self.project_id),
         )
+
+    async def active_snapshots(self) -> list[dict]:
+        """返回当前排队或运行中执行的进度快照（重启后按持久记录构造）。"""
+        rows = await self.db.fetch_all(
+            "SELECT * FROM agent_executions WHERE project_id = ? "
+            "AND status IN ('queued', 'running') "
+            "ORDER BY created_at ASC",
+            (self.project_id,),
+        )
+        snapshots: list[dict] = []
+        for record in rows:
+            execution_id = record["execution_id"]
+            if self._progress.get_snapshot(execution_id) is None:
+                payload = await self._event_payload(record["trigger_event_id"])
+                metadata = payload.get("metadata") or {}
+                self._progress.ensure_state(record, metadata)
+            snapshot = self._progress.get_snapshot(execution_id)
+            if snapshot is not None:
+                snapshots.append(snapshot)
+        return snapshots
+
+    async def retry(self, execution_id: str) -> dict:
+        """重试一次失败或已取消的用户消息执行，复用原输入，不重复写用户消息。"""
+        record = await self.get_execution(execution_id)
+        if not record:
+            return {"error": "执行不存在", "status_code": 404}
+        if record["trigger_type"] != "user_message":
+            return {"error": "只有用户消息的执行可以重试", "status_code": 400}
+        if record["status"] != "failed":
+            return {"error": "只有失败的执行可以重试", "status_code": 400}
+        if not self.started:
+            return {"error": "项目执行调度已停止", "status_code": 400}
+        project = await self.runtime.project_manager.get_project(self.project_id)
+        if not project:
+            return {"error": "项目不存在", "status_code": 404}
+        if project.get("status") not in ("active", "completed"):
+            return {"error": "项目当前不可处理消息", "status_code": 400}
+        leader_status = project.get("leader_status")
+        if leader_status == "paused":
+            return {"error": "项目已暂停，继续项目后才能重试", "status_code": 400}
+        if leader_status == "budget_exhausted":
+            return {"error": "今日模型调用预算已到顶，请先提高上限", "status_code": 400}
+        if leader_status == "stopped":
+            return {"error": "项目已停止，不能重试", "status_code": 400}
+        payload = await self._event_payload(record["trigger_event_id"])
+        metadata = dict(payload.get("metadata") or {})
+        message_id = metadata.get("message_id")
+        if message_id:
+            related_rows = await self.db.fetch_all(
+                "SELECT * FROM agent_executions WHERE project_id = ? "
+                "AND status IN ('queued', 'running', 'succeeded') "
+                "ORDER BY created_at ASC",
+                (self.project_id,),
+            )
+            for row in related_rows:
+                related_payload = await self._event_payload(row["trigger_event_id"])
+                if (related_payload.get("metadata") or {}).get("message_id") != message_id:
+                    continue
+                if row["status"] in ("queued", "running"):
+                    return {
+                        "success": True,
+                        "execution_id": row["execution_id"],
+                        "queued": row["status"] == "queued",
+                        "already_active": True,
+                    }
+                return {
+                    "error": "这条消息已经处理成功，无需重试",
+                    "status_code": 400,
+                }
+        result = await self.invoke(
+            record["trigger_type"], record["input_text"], record["agent_id"],
+            metadata=metadata, wait=False,
+        )
+        if not result.get("queued"):
+            return {
+                "error": result.get("error") or "重试失败",
+                "status_code": result.get("status_code", 400),
+            }
+        return {
+            "success": True, "execution_id": result["execution_id"], "queued": True,
+        }
 
     async def _project_allows(self, record: dict) -> bool:
         project = await self.runtime.project_manager.get_project(self.project_id)
@@ -211,6 +314,12 @@ class AgentExecutionEngine:
         finally:
             self._running.pop(execution_id, None)
             self._running_agent_ids.pop(execution_id, None)
+            try:
+                await self.runtime.broadcast(
+                    "agent_status", self.runtime.get_agents_info(),
+                )
+            except Exception:
+                pass
             heartbeat = self._lease_heartbeats.pop(execution_id, None)
             if heartbeat is not None:
                 heartbeat.cancel()
@@ -426,9 +535,36 @@ class AgentExecutionEngine:
             result = json.dumps({"error": f"工具执行失败: {exc}"}, ensure_ascii=False)
         return result, None
 
+    async def _call_model(self, agent, messages, schemas, execution_id: str):
+        """优先流式调用模型；测试替身只有 chat_with_tools 时自动回退。"""
+        await self._progress.clear_draft(execution_id)
+        stream_text = ""
+
+        async def on_delta(delta: str):
+            nonlocal stream_text
+            if not delta:
+                return
+            stream_text += delta
+            await self._progress.update_draft(
+                execution_id, visible_reply_draft(stream_text),
+            )
+
+        stream_fn = getattr(agent.llm, "chat_with_tools_stream", None)
+        if callable(stream_fn):
+            return await stream_fn(messages, schemas, on_text_delta=on_delta)
+        return await agent.llm.chat_with_tools(messages, schemas)
+
     async def _run(self, record: dict) -> dict:
         await self._set_running(record)
         execution_id = record["execution_id"]
+        payload = await self._event_payload(record["trigger_event_id"])
+        metadata = dict(payload.get("metadata") or {})
+        self._progress.ensure_state(record, metadata)
+        current_step_id = await self._progress.start_running(execution_id)
+        try:
+            await self.runtime.broadcast("agent_status", self.runtime.get_agents_info())
+        except Exception:
+            pass
         tasks = await self.blackboard_tasks.list()
         task_counts: dict[str, int] = {}
         for item in tasks:
@@ -449,8 +585,6 @@ class AgentExecutionEngine:
                 agent_id=record["agent_id"],
                 detail={"execution_id": execution_id, "trigger": record["trigger_type"]},
             )
-        payload = await self._event_payload(record["trigger_event_id"])
-        metadata = dict(payload.get("metadata") or {})
         if metadata.get("task_id"):
             current_task = await self.blackboard_tasks.get(metadata["task_id"])
             if current_task is None:
@@ -473,6 +607,7 @@ class AgentExecutionEngine:
             )
         content = ""
         error = None
+        budget_error = False
         empty_retried = False
         completion = False
         try:
@@ -482,24 +617,48 @@ class AgentExecutionEngine:
                 for action_index in range(1, LEADER_ROUND_ACTION_LIMIT + 1):
                     if not self.runtime.started or not self.started:
                         raise asyncio.CancelledError
-                    response = await agent.llm.chat_with_tools(messages, schemas)
+                    response = await self._call_model(
+                        agent, messages, schemas, execution_id,
+                    )
                     if not isinstance(response, dict) or not response.get("tool_calls"):
                         candidate = (
                             response.get("content", "") if isinstance(response, dict)
                             else str(response or "")
                         )
                         if not candidate.strip() and not empty_retried:
+                            await self._progress.finish_step(
+                                execution_id, current_step_id,
+                                status="done", summary="模型返回为空",
+                            )
                             empty_retried = True
                             messages.append({
                                 "role": "user",
                                 "content": "请给出本次执行的明确结果，不要返回空内容。",
                             })
+                            current_step_id = await self._progress.begin_thinking(
+                                execution_id, "重新生成回复",
+                            )
                             continue
                         if not candidate.strip():
+                            await self._progress.finish_step(
+                                execution_id, current_step_id,
+                                status="failed", summary="模型返回为空",
+                            )
                             raise RuntimeError("模型本次没有返回内容")
+                        await self._progress.finish_step(
+                            execution_id, current_step_id, status="done",
+                        )
+                        respond_step_id = await self._progress.begin_respond(execution_id)
                         content = candidate
+                        await self._progress.finish_step(
+                            execution_id, respond_step_id, status="done",
+                            summary=_preview(visible_reply_draft(candidate)),
+                        )
                         break
 
+                    await self._progress.finish_step(
+                        execution_id, current_step_id, status="done",
+                    )
                     history_calls = []
                     for call in response["tool_calls"]:
                         history_calls.append({
@@ -518,7 +677,13 @@ class AgentExecutionEngine:
                         arguments = call["function"].get("arguments", {})
                         if isinstance(arguments, str):
                             arguments = json.loads(arguments or "{}")
+                        tool_step_id = await self._progress.begin_tool(
+                            execution_id, name, arguments,
+                        )
                         result, effect = await self._execute_action(agent, name, arguments)
+                        await self._progress.finish_tool(
+                            execution_id, tool_step_id, result,
+                        )
                         if name in ("learn_skill", "remember", "prompt_update"):
                             if _failed(result):
                                 self._growth[execution_id] = "failed"
@@ -551,10 +716,20 @@ class AgentExecutionEngine:
                             completion = True
                             break
                     if completion:
+                        respond_step_id = await self._progress.begin_respond(execution_id)
+                        await self._progress.finish_step(
+                            execution_id, respond_step_id, status="done",
+                            summary=_preview(visible_reply_draft(content)),
+                        )
                         break
+                    if action_index < LEADER_ROUND_ACTION_LIMIT:
+                        current_step_id = await self._progress.begin_thinking(
+                            execution_id, "分析执行结果",
+                        )
                 else:
                     raise RuntimeError("本次执行动作已达上限")
         except BudgetExhaustedError:
+            budget_error = True
             error = "今日模型调用预算已到顶"
             await self.runtime._handle_budget_exhausted(execution_id)
         except asyncio.CancelledError:
@@ -590,22 +765,36 @@ class AgentExecutionEngine:
                     )
             else:
                 await self.blackboard_tasks.fail(metadata, execution_id, error, agent.id)
-        await self._finish(record, "failed" if error else "succeeded", content, error)
+        await self._finish(
+            record, "failed" if error else "succeeded", content, error,
+            notify_failure=not budget_error,
+        )
         return {"execution_id": execution_id, "content": content, "error": error}
 
     async def _finish(
         self, record: dict, status: str, output: str = "", error: Optional[str] = None,
+        *, notify_failure: bool = True,
     ) -> None:
-        current = await self.get_execution(record["execution_id"])
+        execution_id = record["execution_id"]
+        current = await self.get_execution(execution_id)
         if current and current["status"] in TERMINAL_EXECUTION_STATUSES:
+            await self._finish_progress_if_pending(current)
             return
         now = _now()
-        growth_status = self._growth.pop(record["execution_id"], "unchanged")
-        await self.db.execute(
+        payload = await self._event_payload(record["trigger_event_id"])
+        metadata = payload.get("metadata") or {}
+        growth_status = self._growth.pop(execution_id, "unchanged")
+        cursor = await self.db.execute(
             "UPDATE agent_executions SET status = ?, output_text = ?, error = ?, "
-            "growth_status = ?, finished_at = ? WHERE execution_id = ?",
-            (status, output or "", error, growth_status, now, record["execution_id"]),
+            "growth_status = ?, finished_at = ? "
+            "WHERE execution_id = ? AND status IN ('queued', 'running')",
+            (status, output or "", error, growth_status, now, execution_id),
         )
+        if getattr(cursor, "rowcount", 0) == 0:
+            current = await self.get_execution(execution_id)
+            if current is not None:
+                await self._finish_progress_if_pending(current)
+            return
         await self.db.execute(
             "UPDATE runtime_events SET status = ?, last_error = ?, updated_at = ?, "
             "processed_at = ? WHERE event_id = ?",
@@ -614,7 +803,7 @@ class AgentExecutionEngine:
         )
         await self.db.commit()
         detail = {
-            "execution_id": record["execution_id"],
+            "execution_id": execution_id,
             "agent_id": record["agent_id"],
             "trigger_type": record["trigger_type"],
             "status": status,
@@ -622,16 +811,65 @@ class AgentExecutionEngine:
             "error": error,
             "output": output,
         }
-        await self.runtime.blackboard.write(
-            "facts", f"execution:{record['execution_id']}",
-            f"执行 {status}：{record['trigger_type']}",
-            detail=json.dumps(detail, ensure_ascii=False), source="system",
-            visibility="platform",
+        try:
+            await self.runtime.blackboard.write(
+                "facts", f"execution:{execution_id}",
+                f"执行 {status}：{record['trigger_type']}",
+                detail=json.dumps(detail, ensure_ascii=False), source="system",
+                visibility="platform",
+            )
+        except Exception as exc:
+            print(f"[执行引擎] 写入执行事实失败: {exc}")
+        if (
+            status == "failed"
+            and notify_failure
+            and record["agent_id"] == self.runtime.leader_id_card
+            and record["trigger_type"] == "user_message"
+        ):
+            if error == "模型本次没有返回内容":
+                failure_text = (
+                    "这次没有生成回复：模型本次没有返回内容。"
+                    "你可以点击重试，或换一种说法再发送。"
+                )
+            else:
+                detail_error = error or "未知错误"
+                detail_error = detail_error[:300]
+                failure_text = f"这次处理没有完成：{detail_error}。你可以点击重试。"
+            failure_meta = {
+                "kind": "execution_failure",
+                "execution_id": execution_id,
+                "error": error or "未知错误",
+                "retryable": True,
+                "message_id": metadata.get("message_id"),
+                "client_message_id": metadata.get("client_message_id"),
+            }
+            try:
+                await self.runtime._emit_system_msg(
+                    failure_text, meta=failure_meta,
+                    chat_type=metadata.get("chat_type", "group"),
+                )
+            except Exception as exc:
+                print(f"[执行引擎] 发送失败提示失败: {exc}")
+        await self._progress.finish_execution(
+            execution_id, status, output if status == "succeeded" else "", error,
         )
-        payload = await self._event_payload(record["trigger_event_id"])
-        metadata = payload.get("metadata") or {}
         if status == "cancelled" and metadata.get("task_id"):
-            await self.blackboard_tasks.cancel(metadata, record["execution_id"], error or "执行取消")
+            await self.blackboard_tasks.cancel(
+                metadata, execution_id, error or "执行取消",
+            )
+
+    async def _finish_progress_if_pending(self, current: dict) -> None:
+        """数据库已处于终态但内存进度还没收尾时补一次终态广播。"""
+        execution_id = current["execution_id"]
+        snapshot = self._progress.get_snapshot(execution_id)
+        if snapshot is None or snapshot.get("status") in TERMINAL_EXECUTION_STATUSES:
+            return
+        status = current["status"]
+        await self._progress.finish_execution(
+            execution_id, status,
+            (current.get("output_text") or "") if status == "succeeded" else "",
+            current.get("error"),
+        )
 
     async def stop(self) -> None:
         self.started = False

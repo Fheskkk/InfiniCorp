@@ -1,19 +1,28 @@
 <script setup lang="ts">
 import { ref, nextTick, watch, computed } from 'vue'
 import { fileApi, fileUrl } from '../api'
+import type { ExecutionSnapshot } from '../composables/useProjectSocket'
+import LeaderRunCard from './LeaderRunCard.vue'
+import LiveActivityStrip from './LiveActivityStrip.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   messages: any[]
   connected: boolean
   chatMode: 'group' | 'direct'
   activeAgent: string
   agents: any[]
   projectId: string
-}>()
+  executions: Record<string, ExecutionSnapshot>
+  retrying?: string[]
+}>(), {
+  retrying: () => [],
+})
 
 const emit = defineEmits<{
   send: [content: string, attachments: any[]]
   directSend: [agentId: string, content: string, attachments: any[]]
+  retry: [executionId: string]
+  resend: [msg: any]
 }>()
 
 const MAX_FILE_BYTES = 100 * 1024 * 1024
@@ -54,6 +63,85 @@ function scrollToBottom() {
 }
 
 watch(() => props.messages.length, scrollToBottom)
+
+function timeValue(value: string | null | undefined): number {
+  if (!value) return 0
+  const parsed = new Date(value).getTime()
+  return Number.isNaN(parsed) ? 0 : parsed
+}
+
+const backgroundActive = computed(() =>
+  Object.values(props.executions)
+    .filter(e => (e.status === 'queued' || e.status === 'running') && !e.message_id)
+    .sort((a, b) => timeValue(a.created_at) - timeValue(b.created_at)),
+)
+
+const executionsByMessage = computed<Record<string, ExecutionSnapshot[]>>(() => {
+  const map: Record<string, ExecutionSnapshot[]> = {}
+  for (const exec of Object.values(props.executions)) {
+    if (!exec.message_id) continue
+    if (exec.status === 'failed' || exec.status === 'cancelled') continue
+    const list = map[exec.message_id] || (map[exec.message_id] = [])
+    list.push(exec)
+  }
+  for (const list of Object.values(map)) {
+    list.sort((a, b) => timeValue(a.created_at) - timeValue(b.created_at))
+  }
+  return map
+})
+
+function executionsForMessage(messageId: string): ExecutionSnapshot[] {
+  return executionsByMessage.value[messageId] || []
+}
+
+const activeSignature = computed(() =>
+  Object.values(props.executions)
+    .filter(e => e.status === 'queued' || e.status === 'running')
+    .map(e => `${e.execution_id}:${e.status}:${e.stage}:${e.steps.length}:${e.draft.length}`)
+    .join('|'),
+)
+
+watch(activeSignature, () => {
+  const el = messagesContainer.value
+  if (!el) return
+  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  if (nearBottom) scrollToBottom()
+})
+
+function isRetrying(executionId: string): boolean {
+  return Boolean(executionId) && props.retrying.includes(executionId)
+}
+
+function metaText(meta: Record<string, unknown> | null | undefined, key: string): string {
+  if (!meta) return ''
+  const value = meta[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function executionsForFailure(meta: Record<string, unknown> | null | undefined): ExecutionSnapshot[] {
+  if (!meta) return []
+  const messageId = metaText(meta, 'message_id')
+  const clientMessageId = metaText(meta, 'client_message_id')
+  return Object.values(props.executions).filter(exec =>
+    (messageId && exec.message_id === messageId)
+    || (clientMessageId && exec.client_message_id === clientMessageId))
+}
+
+function failureRetrying(meta: Record<string, unknown> | null | undefined): boolean {
+  if (!meta) return false
+  if (isRetrying(metaText(meta, 'execution_id'))) return true
+  return executionsForFailure(meta).some(e => e.status === 'queued' || e.status === 'running')
+}
+
+function failureResolved(meta: Record<string, unknown> | null | undefined): boolean {
+  return executionsForFailure(meta).some(e => e.status === 'succeeded')
+}
+
+function onRetryClick(meta: Record<string, unknown> | null | undefined) {
+  const executionId = metaText(meta, 'execution_id')
+  if (!executionId || failureRetrying(meta) || failureResolved(meta)) return
+  emit('retry', executionId)
+}
 
 function handleSend() {
   const content = inputText.value.trim()
@@ -215,6 +303,9 @@ function renderMarkdown(text: string) {
       </div>
     </div>
 
+    <!-- 后台活跃执行活动条 -->
+    <LiveActivityStrip :executions="backgroundActive" />
+
     <!-- 消息列表 -->
     <div class="messages" ref="messagesContainer">
       <div v-if="messages.length === 0" class="empty-state">
@@ -235,38 +326,68 @@ function renderMarkdown(text: string) {
         </div>
 
         <!-- 系统消息 -->
-        <div v-if="msg.role === 'system'" class="system-msg">
-          <span class="system-text">{{ msg.content }}</span>
-        </div>
+        <template v-if="msg.role === 'system'">
+          <div v-if="msg.meta?.kind === 'execution_failure'" class="failure-card" role="alert">
+            <div class="failure-body">
+              <span class="failure-icon" aria-hidden="true">⚠️</span>
+              <span class="failure-text">{{ msg.content }}</span>
+            </div>
+            <button
+              v-if="msg.meta.retryable && !failureResolved(msg.meta)"
+              type="button"
+              class="retry-btn"
+              :disabled="failureRetrying(msg.meta)"
+              @click="onRetryClick(msg.meta)"
+            >{{ failureRetrying(msg.meta) ? '重试中…' : '重试' }}</button>
+            <span v-else-if="failureResolved(msg.meta)" class="retry-done">已重新处理</span>
+          </div>
+          <div v-else class="system-msg">
+            <span class="system-text">{{ msg.content }}</span>
+          </div>
+        </template>
 
         <!-- 用户消息 -->
-        <div v-else-if="msg.role === 'user'" class="message user-msg">
-          <div class="msg-avatar user-avatar">
-            <span>你</span>
-          </div>
-          <div class="msg-body">
-            <div class="msg-meta">
-              <span class="msg-sender">你</span>
-              <span class="msg-time">{{ formatTime(msg.timestamp) }}</span>
+        <template v-else-if="msg.role === 'user'">
+          <div class="message user-msg">
+            <div class="msg-avatar user-avatar">
+              <span>你</span>
             </div>
-            <div class="msg-bubble user-bubble">
-              <div v-if="msg.content" class="msg-text">{{ msg.content }}</div>
-              <div v-if="msg.attachments?.length" class="msg-files">
-                <a
-                  v-for="file in msg.attachments"
-                  :key="file.path"
-                  class="file-card"
-                  :href="attachmentUrl(file)"
-                  download
-                >
-                  <span class="file-icon">📎</span>
-                  <span class="file-name">{{ file.name }}</span>
-                  <span class="file-size">{{ formatSize(file.size) }}</span>
-                </a>
+            <div class="msg-body">
+              <div class="msg-meta">
+                <span class="msg-sender">你</span>
+                <span class="msg-time">{{ formatTime(msg.timestamp) }}</span>
+              </div>
+              <div class="msg-bubble user-bubble">
+                <div v-if="msg.content" class="msg-text">{{ msg.content }}</div>
+                <div v-if="msg.attachments?.length" class="msg-files">
+                  <a
+                    v-for="file in msg.attachments"
+                    :key="file.path"
+                    class="file-card"
+                    :href="attachmentUrl(file)"
+                    download
+                  >
+                    <span class="file-icon">📎</span>
+                    <span class="file-name">{{ file.name }}</span>
+                    <span class="file-size">{{ formatSize(file.size) }}</span>
+                  </a>
+                </div>
+              </div>
+              <div v-if="msg._local && msg._status === 'sending'" class="local-status">发送中…</div>
+              <div v-else-if="msg._local && msg._status === 'failed'" class="local-status failed">
+                <span :title="msg._error || ''">未送达</span>
+                <button type="button" class="resend-btn" @click="emit('resend', msg)">重新发送</button>
               </div>
             </div>
           </div>
-        </div>
+          <div v-if="executionsForMessage(msg.id).length" class="run-cards">
+            <LeaderRunCard
+              v-for="exec in executionsForMessage(msg.id)"
+              :key="exec.execution_id"
+              :execution="exec"
+            />
+          </div>
+        </template>
 
         <!-- 智能体消息 -->
         <div v-else class="message agent-msg">
@@ -589,6 +710,95 @@ function renderMarkdown(text: string) {
 .msg-text :deep(tr:first-child td) {
   font-weight: 600;
   color: var(--text-primary);
+}
+
+/* 执行失败卡片 */
+.failure-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-md);
+  align-self: center;
+  max-width: 85%;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  background: rgba(248, 81, 73, 0.1);
+  border: 1px solid rgba(248, 81, 73, 0.35);
+  color: var(--text-primary);
+  font-size: var(--font-sm);
+}
+
+.failure-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.failure-icon {
+  flex-shrink: 0;
+}
+
+.failure-text {
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.retry-btn {
+  flex-shrink: 0;
+  background: #9f2f2f;
+  color: #fff;
+  font-size: var(--font-xs);
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+}
+
+.retry-btn:hover:not(:disabled) {
+  background: #b53232;
+}
+
+.retry-done {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+}
+
+/* 用户消息下方的执行过程卡片 */
+.run-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-self: flex-end;
+  margin-right: 48px;
+  width: 100%;
+  max-width: min(560px, 78%);
+}
+
+/* 本地乐观消息状态 */
+.local-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: var(--font-xs);
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.local-status.failed {
+  color: var(--status-error);
+}
+
+.resend-btn {
+  background: var(--bg-tertiary);
+  color: var(--text-accent);
+  font-size: var(--font-xs);
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.resend-btn:hover {
+  background: var(--bg-elevated);
 }
 
 /* 输入区域 */

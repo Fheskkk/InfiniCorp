@@ -250,6 +250,24 @@ class BudgetedLLMClient:
         await self._after_request(budget)
         return result
 
+    async def chat_with_tools_stream(
+        self, messages, tools, temperature: float = 0.7, max_tokens: int = 2048,
+        on_text_delta=None,
+    ):
+        budget = await self._before_request()
+        stream_fn = getattr(self._inner, "chat_with_tools_stream", None)
+        if callable(stream_fn):
+            result = await stream_fn(
+                messages, tools, temperature=temperature,
+                max_tokens=max_tokens, on_text_delta=on_text_delta,
+            )
+        else:
+            result = await self._inner.chat_with_tools(
+                messages, tools, temperature=temperature, max_tokens=max_tokens,
+            )
+        await self._after_request(budget)
+        return result
+
 
 async def get_leader_budget(project_id: str) -> LeaderBudget:
     """全局数据库上的项目预算实例。"""

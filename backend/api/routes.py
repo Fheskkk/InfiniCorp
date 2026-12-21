@@ -215,9 +215,15 @@ async def project_group_chat(project_id: str, user_input: UserInput):
     from backend.core.file_transfer import InvalidFilePath
 
     try:
-        result = await controller.group_chat(
-            project_id, user_input.content, user_input.attachments,
-        )
+        if user_input.client_message_id:
+            result = await controller.group_chat(
+                project_id, user_input.content, user_input.attachments,
+                client_message_id=user_input.client_message_id,
+            )
+        else:
+            result = await controller.group_chat(
+                project_id, user_input.content, user_input.attachments,
+            )
     except (ValueError, InvalidFilePath) as e:
         raise HTTPException(status_code=400, detail=str(e))
     except FileNotFoundError:
@@ -302,15 +308,32 @@ async def project_chat_direct(project_id: str, id_card: str, user_input: UserInp
     from backend.core.file_transfer import InvalidFilePath
 
     try:
-        result = await controller.chat_direct(
-            project_id, id_card, user_input.content, user_input.attachments,
-        )
+        if user_input.client_message_id:
+            result = await controller.chat_direct(
+                project_id, id_card, user_input.content, user_input.attachments,
+                client_message_id=user_input.client_message_id,
+            )
+        else:
+            result = await controller.chat_direct(
+                project_id, id_card, user_input.content, user_input.attachments,
+            )
     except (ValueError, InvalidFilePath) as e:
         raise HTTPException(status_code=400, detail=str(e))
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="文件不存在")
     if result.get("status_code"):
         raise HTTPException(status_code=result["status_code"], detail=result["error"])
+    return result
+
+
+@router.post("/api/projects/{project_id}/executions/{execution_id}/retry")
+async def retry_project_execution(project_id: str, execution_id: str):
+    """重试一条失败或已取消的用户消息执行。"""
+    result = await controller.retry_execution(project_id, execution_id)
+    if isinstance(result, dict) and result.get("error"):
+        raise HTTPException(
+            status_code=result.get("status_code", 400), detail=result["error"]
+        )
     return result
 
 
@@ -324,6 +347,9 @@ class ConnectionManager:
 
     async def connect(self, websocket: WebSocket, project_id: str):
         await websocket.accept()
+        self.register(websocket, project_id)
+
+    def register(self, websocket: WebSocket, project_id: str):
         self.connections.setdefault(project_id, []).append(websocket)
 
     def disconnect(self, websocket: WebSocket, project_id: str):
@@ -351,8 +377,14 @@ ws_manager = ConnectionManager()
 controller.set_ws_broadcast(ws_manager.broadcast_to_project)
 
 
-async def _send_ws_error(websocket: WebSocket, exc: Exception):
+async def _send_ws_error(
+    websocket: WebSocket, exc: Exception,
+    client_message_id: Optional[str] = None,
+):
     """通过聊天消息把发送失败原因告诉用户，不直接断开连接。"""
+    meta = None
+    if client_message_id:
+        meta = {"kind": "send_failed", "client_message_id": client_message_id}
     await websocket.send_json({
         "type": "chat",
         "data": {
@@ -360,7 +392,7 @@ async def _send_ws_error(websocket: WebSocket, exc: Exception):
             "role": "system",
             "content": f"⚠️ 消息发送失败：{exc}",
             "agent_id": None, "agent_name": None, "avatar": None,
-            "chat_type": "group", "meta": None, "attachments": [],
+            "chat_type": "group", "meta": meta, "attachments": [],
             "timestamp": datetime.now().isoformat(),
         },
     })
@@ -375,12 +407,14 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):
     """
     from backend.core.file_transfer import InvalidFilePath
 
-    await ws_manager.connect(websocket, project_id)
+    await websocket.accept()
     # 确保广播回调已注册（幂等）
     controller.set_ws_broadcast(ws_manager.broadcast_to_project)
 
-    # 发送该项目的初始状态
+    # 先取初始状态并发 init，再登记广播订阅，保证首帧一定是 init 且不会收到
+    # 初始化期间伴随的状态广播（例如重建运行时触发的 leader_status）。
     state = await controller.get_project_state(project_id)
+    live = await controller.get_project_live_state(project_id)
     await websocket.send_json({
         "type": "init",
         "data": {
@@ -390,43 +424,78 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):
             "agents": state["agents"],
             "blackboard": state["blackboard"],
             "chat_history": state["chat_history"],
+            "leader_state": live["leader_state"],
+            "executions": live["executions"],
         },
     })
+    ws_manager.register(websocket, project_id)
 
     pending: list[asyncio.Task] = []
 
-    async def _report_send_error(exc: Exception) -> None:
+    async def _report_send_error(
+        exc: Exception, client_message_id: Optional[str] = None,
+    ) -> None:
         try:
-            await _send_ws_error(websocket, exc)
+            await _send_ws_error(
+                websocket, exc, client_message_id=client_message_id,
+            )
         except Exception:
             # 连接已经断开时无需再通知
             pass
 
-    async def _run_chat(content: str, attachments: list) -> None:
+    async def _run_chat(
+        content: str, attachments: list,
+        client_message_id: Optional[str] = None,
+    ) -> None:
         try:
-            if attachments:
+            if client_message_id:
+                if attachments:
+                    await controller.group_chat(
+                        project_id, content, attachments,
+                        client_message_id=client_message_id,
+                    )
+                else:
+                    await controller.group_chat(
+                        project_id, content,
+                        client_message_id=client_message_id,
+                    )
+            elif attachments:
                 await controller.group_chat(project_id, content, attachments)
             else:
                 await controller.group_chat(project_id, content)
         except (ValueError, InvalidFilePath, FileNotFoundError) as exc:
-            await _report_send_error(exc)
+            await _report_send_error(exc, client_message_id)
         except Exception as exc:
             print(f"[WS] 群聊发送失败: {exc}")
-            await _report_send_error(exc)
+            await _report_send_error(exc, client_message_id)
 
-    async def _run_direct(id_card: str, content: str, attachments: list) -> None:
+    async def _run_direct(
+        id_card: str, content: str, attachments: list,
+        client_message_id: Optional[str] = None,
+    ) -> None:
         try:
-            if attachments:
+            if client_message_id:
+                if attachments:
+                    await controller.chat_direct(
+                        project_id, id_card, content, attachments,
+                        client_message_id=client_message_id,
+                    )
+                else:
+                    await controller.chat_direct(
+                        project_id, id_card, content,
+                        client_message_id=client_message_id,
+                    )
+            elif attachments:
                 await controller.chat_direct(
                     project_id, id_card, content, attachments,
                 )
             else:
                 await controller.chat_direct(project_id, id_card, content)
         except (ValueError, InvalidFilePath, FileNotFoundError) as exc:
-            await _report_send_error(exc)
+            await _report_send_error(exc, client_message_id)
         except Exception as exc:
             print(f"[WS] 单聊发送失败: {exc}")
-            await _report_send_error(exc)
+            await _report_send_error(exc, client_message_id)
 
     try:
         while True:
@@ -440,19 +509,21 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):
             if msg.get("type") == "chat":
                 content = msg.get("content") or ""
                 attachments = msg.get("attachments") or []
+                client_message_id = msg.get("client_message_id")
                 if content or attachments:
                     pending = [task for task in pending if not task.done()]
                     pending.append(asyncio.create_task(
-                        _run_chat(content, attachments)
+                        _run_chat(content, attachments, client_message_id)
                     ))
             elif msg.get("type") == "direct_chat":
                 id_card = msg.get("agent_id") or msg.get("id_card")
                 content = msg.get("content") or ""
                 attachments = msg.get("attachments") or []
+                client_message_id = msg.get("client_message_id")
                 if id_card and (content or attachments):
                     pending = [task for task in pending if not task.done()]
                     pending.append(asyncio.create_task(
-                        _run_direct(id_card, content, attachments)
+                        _run_direct(id_card, content, attachments, client_message_id)
                     ))
     except WebSocketDisconnect:
         pass

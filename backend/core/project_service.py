@@ -24,6 +24,7 @@ class ChatCommand(BaseModel):
     content: str = ""
     chat_type: str = "group"
     attachments: list[dict] = []
+    client_message_id: Optional[str] = None
 
 
 class RoundCommand(BaseModel):
@@ -173,9 +174,11 @@ class ProjectService:
     async def chat(
         self, content: str, chat_type: str = "group",
         attachments: Optional[list] = None,
+        client_message_id: Optional[str] = None,
     ) -> dict:
         return await self._require_runtime().leader_chat(
             content, chat_type, attachments=attachments,
+            client_message_id=client_message_id,
         )
 
     # ─── 项目文件上传与下载 ─────────────────────────
@@ -215,6 +218,18 @@ class ProjectService:
             "blackboard": await runtime.get_blackboard_view(),
             "chat_history": runtime.get_chat_history(),
         }
+
+    async def get_live_state(self) -> dict:
+        runtime = self._require_runtime()
+        project = await self.store.get_project()
+        return {
+            "leader_state": (project or {}).get("leader_status") or "working",
+            "executions": await runtime.active_execution_snapshots(),
+        }
+
+    async def retry_execution(self, execution_id: str) -> dict:
+        runtime = self._require_runtime()
+        return await runtime.retry_execution(execution_id)
 
     async def get_product(self) -> dict:
         runtime = self._require_runtime()
@@ -424,11 +439,7 @@ class ProjectService:
             project.get("status") == "active"
             and project.get("leader_status") == "budget_exhausted"
         ):
-            await self.store.db.execute(
-                "UPDATE projects SET leader_status = 'working' WHERE id = ?",
-                (self.project_id,),
-            )
-            await self.store.db.commit()
+            await runtime.set_leader_status("working")
             runtime._last_activity_at = datetime.now()
             if runtime.execution_engine is not None:
                 await runtime.execution_engine._pump()
@@ -450,21 +461,22 @@ class ProjectService:
             self.project_id, "stopped", action="停止项目", result="success",
             agent_id=project.get("leader_id_card"), detail={},
         )
+        await runtime.set_leader_status("stopped")
         await self.store.db.execute(
-            "UPDATE projects SET status = 'archived', leader_status = 'stopped', "
-            "started = 0 WHERE id = ?",
+            "UPDATE projects SET status = 'archived', started = 0 WHERE id = ?",
             (self.project_id,),
         )
         await self.store.db.commit()
         await runtime.stop()
 
     async def reopen(self) -> dict:
+        runtime = self._require_runtime()
         await self.store.db.execute(
-            "UPDATE projects SET status = 'active', leader_status = 'working', "
-            "started = 1 WHERE id = ?",
+            "UPDATE projects SET status = 'active', started = 1 WHERE id = ?",
             (self.project_id,),
         )
         await self.store.db.commit()
+        await runtime.set_leader_status("working")
         await ActivityLog(self.store.db).append(
             self.project_id, "project_reopened", action="重新开启项目", result="success",
         )
@@ -538,6 +550,7 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
         try:
             return await service.chat(
                 command.content, command.chat_type, command.attachments,
+                client_message_id=command.client_message_id,
             )
         except (ValueError, InvalidFilePath) as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -551,6 +564,10 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
     @app.get("/internal/state")
     async def state():
         return await service.get_state()
+
+    @app.get("/internal/live-state")
+    async def live_state():
+        return await service.get_live_state()
 
     @app.get("/internal/product")
     async def product():
@@ -589,6 +606,7 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
         try:
             result = await runtime.leader_chat_direct(
                 runtime.leader_id_card, command.content, command.attachments,
+                client_message_id=command.client_message_id,
             )
         except (ValueError, InvalidFilePath) as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -717,6 +735,15 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
         result = await service.get_execution(execution_id)
         if result.get("status_code") == 404:
             raise HTTPException(status_code=404, detail=result["error"])
+        return result
+
+    @app.post("/internal/executions/{execution_id}/retry")
+    async def retry_execution(execution_id: str):
+        result = await service.retry_execution(execution_id)
+        if result.get("error"):
+            raise HTTPException(
+                status_code=result.get("status_code", 400), detail=result["error"],
+            )
         return result
 
     @app.get("/internal/blackboard")

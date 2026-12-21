@@ -47,6 +47,7 @@ from backend.core.leader_runtime import (
     parse_leader_reply,
 )
 from backend.core.execution_engine import AgentExecutionEngine
+from backend.core.execution_progress import result_failed
 from backend.core.product_service import ProductService
 from backend.core.prompt_versions import PromptVersionStore
 from backend.core.skill_versions import SkillVersionStore
@@ -60,13 +61,7 @@ from backend.db.database import get_project_sandbox_dir
 
 def _tool_result_failed(result) -> bool:
     """工具结果是否是错误（用于活动日志的 result 字段）。"""
-    if not isinstance(result, str):
-        return False
-    try:
-        data = json.loads(result)
-    except (TypeError, ValueError):
-        return False
-    return isinstance(data, dict) and bool(data.get("error"))
+    return result_failed(result)
 
 
 class ProjectRuntime:
@@ -144,6 +139,15 @@ class ProjectRuntime:
         """工具调用广播（透传给本项目的客户端）"""
         if self._broadcast_fn:
             await self._broadcast_fn(self.project_id, message)
+
+    async def set_leader_status(self, state: str) -> None:
+        """更新项目 Leader 运行状态，并实时广播给前端。"""
+        if self.project_manager is not None:
+            await self.project_manager.update_leader_status(self.project_id, state)
+        try:
+            await self.broadcast("leader_status", {"state": state})
+        except Exception:
+            pass
 
     # ─── 启动：建沙箱 + 复制智能体进沙箱 ────────────────────
 
@@ -437,7 +441,7 @@ class ProjectRuntime:
         else:
             desired = "working"
         if desired != leader_status:
-            await self.project_manager.update_leader_status(self.project_id, desired)
+            await self.set_leader_status(desired)
         if service_resume:
             await self.activity_log.append(
                 self.project_id,
@@ -519,7 +523,7 @@ class ProjectRuntime:
             and row.get("status") == "active"
             and row.get("leader_status") == "budget_exhausted"
         ):
-            await self.project_manager.update_leader_status(self.project_id, "working")
+            await self.set_leader_status("working")
             self._last_activity_at = now or datetime.now()
         await self.activity_log.append(
             self.project_id,
@@ -1048,6 +1052,14 @@ class ProjectRuntime:
                 }, ensure_ascii=False),
                 source=info.get("execution_id", "system"),
             )
+        public_info = {
+            key: info.get(key)
+            for key in ("url", "status", "version", "updated_at", "error")
+        }
+        try:
+            await self.broadcast("product_update", public_info)
+        except Exception:
+            pass
 
     async def _on_bb_entry(self, event: dict):
         """只向项目管理用户推送其可见条目；内部订阅仍保留完整事实。"""
@@ -1099,20 +1111,29 @@ class ProjectRuntime:
     async def _record_user_msg(
         self, content: str, chat_type: str,
         attachments: Optional[list] = None,
+        client_message_id: Optional[str] = None,
     ) -> ChatMessage:
-        """记录并广播用户消息，同时持久化（含附件）"""
+        """记录并广播用户消息，同时持久化（含附件与客户端消息标识）"""
         msg = ChatMessage(
-            id=str(uuid.uuid4())[:8], role="user", content=content,
+            id=uuid.uuid4().hex, role="user", content=content,
             chat_type=chat_type, attachments=attachments or None,
+            meta={"client_message_id": client_message_id} if client_message_id else None,
             timestamp=datetime.now(),
         )
         self.chat_history.append(msg)
         await self.broadcast("chat", self._msg_to_dict(msg))
         if self.project_manager:
+            metadata = None
+            if attachments or client_message_id:
+                metadata = {}
+                if client_message_id:
+                    metadata["client_message_id"] = client_message_id
+                if attachments:
+                    metadata["__attachments__"] = list(attachments)
             try:
                 await self.project_manager.save_conversation(
                     project_id=self.project_id, role="user", content=content,
-                    metadata={"__attachments__": list(attachments)} if attachments else None,
+                    metadata=metadata, conversation_id=msg.id,
                 )
             except Exception as e:
                 print(f"[运行时] 保存用户消息失败: {e}")
@@ -1136,7 +1157,7 @@ class ProjectRuntime:
     ) -> ChatMessage:
         """记录、广播并持久化某智能体的回复（Leader 的 meta 与附件一并落库）"""
         msg = ChatMessage(
-            id=str(uuid.uuid4())[:8], role="assistant", content=content,
+            id=uuid.uuid4().hex, role="assistant", content=content,
             agent_id=agent.id, agent_name=agent.name, avatar=agent.avatar,
             chat_type=chat_type, meta=meta, attachments=attachments or None,
             timestamp=datetime.now(),
@@ -1152,16 +1173,20 @@ class ProjectRuntime:
                 await self.project_manager.save_conversation(
                     project_id=self.project_id, role="assistant",
                     content=content, agent_id=agent.id, metadata=metadata,
+                    conversation_id=msg.id,
                 )
             except Exception as e:
                 print(f"[运行时] 保存智能体回复失败: {e}")
         return msg
 
-    async def _emit_system_msg(self, content: str):
+    async def _emit_system_msg(
+        self, content: str, meta: Optional[dict] = None,
+        chat_type: str = "group",
+    ):
         """记录、广播并持久化系统消息（刷新后仍能看到上限 / 空回复等提示）"""
         msg = ChatMessage(
-            id=str(uuid.uuid4())[:8], role="system", content=content,
-            chat_type="group", timestamp=datetime.now(),
+            id=uuid.uuid4().hex, role="system", content=content,
+            chat_type=chat_type, meta=meta, timestamp=datetime.now(),
         )
         self.chat_history.append(msg)
         await self.broadcast("chat", self._msg_to_dict(msg))
@@ -1169,6 +1194,8 @@ class ProjectRuntime:
             try:
                 await self.project_manager.save_conversation(
                     project_id=self.project_id, role="system", content=content,
+                    metadata=dict(meta) if meta else None,
+                    conversation_id=msg.id,
                 )
             except Exception as e:
                 print(f"[运行时] 保存系统消息失败: {e}")
@@ -1236,12 +1263,16 @@ class ProjectRuntime:
     async def leader_chat(
         self, content: str, chat_type: str = "group",
         attachments: Optional[list] = None,
+        client_message_id: Optional[str] = None,
     ) -> dict:
         """用户消息只交给 Leader；按轮次执行。"""
         normalized = self._normalize_user_attachments(attachments)
         if not (content or "").strip() and not normalized:
             raise ValueError("消息内容不能为空")
-        await self._record_user_msg(content, chat_type, attachments=normalized)
+        msg = await self._record_user_msg(
+            content, chat_type, attachments=normalized,
+            client_message_id=client_message_id,
+        )
         await self._update_conversation_state(content)
         leader = self.leader
         if leader is None:
@@ -1264,14 +1295,18 @@ class ProjectRuntime:
             )
             return {"results": {}}
 
+        metadata = {"message_id": msg.id, "chat_type": chat_type}
+        if client_message_id:
+            metadata["client_message_id"] = client_message_id
         await self._ensure_first_product_slice(prompt)
-        result = await self.request_round("user_message", prompt)
+        result = await self.request_round("user_message", prompt, metadata=metadata)
         text = result.get("content") or ""
         return {"results": {leader.id: text}} if text else {"results": {}}
 
     async def leader_chat_direct(
         self, id_card: str, content: str,
         attachments: Optional[list] = None,
+        client_message_id: Optional[str] = None,
     ) -> str:
         """与 Leader 单聊；调用方负责先校验 id_card 是否为本项目 Leader"""
         leader = self.leader
@@ -1280,7 +1315,10 @@ class ProjectRuntime:
         normalized = self._normalize_user_attachments(attachments)
         if not (content or "").strip() and not normalized:
             raise ValueError("消息内容不能为空")
-        await self._record_user_msg(content, "direct", attachments=normalized)
+        msg = await self._record_user_msg(
+            content, "direct", attachments=normalized,
+            client_message_id=client_message_id,
+        )
         await self._update_conversation_state(content)
         prompt = self._prompt_with_attachments(content, normalized)
         row = await self.project_manager.get_project(self.project_id)
@@ -1297,8 +1335,11 @@ class ProjectRuntime:
                 f"上限 {budget['limit']} 次。提高当日上限后可继续。"
             )
             return ""
+        metadata = {"message_id": msg.id, "chat_type": "direct"}
+        if client_message_id:
+            metadata["client_message_id"] = client_message_id
         await self._ensure_first_product_slice(prompt)
-        result = await self.request_round("user_message", prompt)
+        result = await self.request_round("user_message", prompt, metadata=metadata)
         return result.get("content") or ""
 
     # ─── 项目文件上传、下载与 Leader 回传 ─────────────
@@ -1351,22 +1392,38 @@ class ProjectRuntime:
         msg = await self._emit_agent_msg(agent, note, "group", attachments=[meta])
         return {"success": True, "message_id": msg.id, "file": meta}
 
-    async def trigger_leader_round(self, trigger: str, prompt: str) -> dict:
+    async def trigger_leader_round(
+        self, trigger: str, prompt: str, metadata: Optional[dict] = None,
+    ) -> dict:
         """由创建 / 重新开启等事件触发一轮 Leader 推进。"""
-        result = await self.request_round(trigger, prompt)
+        result = await self.request_round(trigger, prompt, metadata=metadata)
         leader = self.leader
         text = result.get("content") or ""
         return {"results": {leader.id: text}} if leader and text else {"results": {}}
 
+    async def active_execution_snapshots(self) -> list[dict]:
+        """当前项目排队或运行中的执行进度快照。"""
+        if self.execution_engine is None:
+            return []
+        return await self.execution_engine.active_snapshots()
+
+    async def retry_execution(self, execution_id: str) -> dict:
+        """重试一次失败或已取消的用户消息执行。"""
+        if self.execution_engine is None:
+            return {"error": "当前项目不支持重试", "status_code": 400}
+        return await self.execution_engine.retry(execution_id)
+
     # ─── 轮次调度 ───────────────────────────────────
 
-    async def request_round(self, trigger: str, prompt: str) -> dict:
+    async def request_round(
+        self, trigger: str, prompt: str, metadata: Optional[dict] = None,
+    ) -> dict:
         """请求一次 Leader 执行；容器路径与成员任务共用统一临时执行入口。"""
         if self.execution_engine is not None:
             if not self.leader_id_card:
                 return {"queued": False, "content": "", "error": "Leader 不存在"}
             return await self.execution_engine.invoke(
-                trigger, prompt, self.leader_id_card, wait=True,
+                trigger, prompt, self.leader_id_card, metadata=metadata, wait=True,
             )
         self._pending_triggers.append(trigger)
         self._pending_prompt = prompt
@@ -1688,7 +1745,7 @@ class ProjectRuntime:
         if tool_name in ("task_list",):
             return
         await self.project_manager.update_project_status(self.project_id, "active")
-        await self.project_manager.update_leader_status(self.project_id, "working")
+        await self.set_leader_status("working")
         self._last_activity_at = datetime.now()
         await self.activity_log.append(
             self.project_id, "leader_decision",
@@ -1747,7 +1804,7 @@ class ProjectRuntime:
         row = await self.project_manager.get_project(self.project_id)
         if row and row.get("leader_status") == "budget_exhausted":
             return
-        await self.project_manager.update_leader_status(self.project_id, "budget_exhausted")
+        await self.set_leader_status("budget_exhausted")
         await self.activity_log.append(
             self.project_id, "budget_event",
             action="预算到顶", result="info",
@@ -1873,7 +1930,7 @@ class ProjectRuntime:
         row = await self.project_manager.get_project(self.project_id)
         if row and row.get("leader_status") == "paused":
             return {"success": True, "state": "paused"}
-        await self.project_manager.update_leader_status(self.project_id, "paused")
+        await self.set_leader_status("paused")
         self._last_activity_at = datetime.now()
         await self.activity_log.append(
             self.project_id, "paused",
@@ -1884,7 +1941,7 @@ class ProjectRuntime:
 
     async def resume(self) -> dict:
         """继续：状态置 working，排入一轮 trigger=resume 的推进。"""
-        await self.project_manager.update_leader_status(self.project_id, "working")
+        await self.set_leader_status("working")
         self._last_activity_at = datetime.now()
         await self.activity_log.append(
             self.project_id, "resumed",

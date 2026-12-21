@@ -301,11 +301,12 @@ class ProjectManager:
         content: str,
         agent_id: Optional[str] = None,
         metadata: Optional[dict] = None,
+        conversation_id: Optional[str] = None,
     ) -> str:
-        """保存对话记录"""
+        """保存对话记录；传入 conversation_id 时沿用内存消息的 id，刷新后仍能对应。"""
         import json
 
-        msg_id = str(uuid.uuid4())
+        msg_id = conversation_id or str(uuid.uuid4())
         metadata_json = json.dumps(metadata) if metadata else None
 
         await self.db.execute(

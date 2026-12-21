@@ -176,6 +176,7 @@ MODULE_BY_FILE = {
     "test_knowledge_growth.py": "knowledge",
     "test_leader_autonomy_loop.py": "execution",
     "test_leader_bootstrap.py": "project",
+    "test_leader_progress.py": "execution",
     "test_model_config.py": "platform",
     "test_model_gateway.py": "platform",
     "test_model_health.py": "platform",

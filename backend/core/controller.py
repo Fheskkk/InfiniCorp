@@ -194,10 +194,10 @@ class Controller:
             # 保持重启前 / 休息前状态，不把暂停或预算到顶悄悄改成 working
             pass
         elif status == "completed":
-            await pm.update_leader_status(project_id, "completed")
+            await runtime.set_leader_status("completed")
         else:
             await pm.update_project_status(project_id, "active")
-            await pm.update_leader_status(project_id, "working")
+            await runtime.set_leader_status("working")
         return {"success": True, **info}
 
     async def ensure_runtime(self, project_id: str) -> Optional[ProjectRuntime]:
@@ -222,9 +222,8 @@ class Controller:
         if result.get("error"):
             return None
         if previous_status == "completed":
-            # 重建运行时不能把已完成项目重新激活
+            # 重建运行时不能把已完成项目重新激活；start_project 已同步过状态
             await pm.update_project_status(project_id, "completed")
-            await pm.update_leader_status(project_id, "completed")
         return self.runtimes.get(project_id)
 
     def get_runtime(self, project_id: str) -> Optional[ProjectRuntime]:
@@ -278,8 +277,12 @@ class Controller:
         if project.get("runtime_mode") == "container":
             return await self.get_project_services().reopen(project_id)
 
+        rt = self.runtimes.get(project_id)
         await pm.update_project_status(project_id, "active")
-        await pm.update_leader_status(project_id, "working")
+        if rt is not None:
+            await rt.set_leader_status("working")
+        else:
+            await pm.update_leader_status(project_id, "working")
         await ActivityLog(pm.db).append(
             project_id,
             "project_reopened",
@@ -549,8 +552,10 @@ class Controller:
         )
         rt = self.runtimes.pop(project_id, None)
         if rt is not None:
+            await rt.set_leader_status("stopped")
             await rt.stop()
-        await pm.update_leader_status(project_id, "stopped")
+        else:
+            await pm.update_leader_status(project_id, "stopped")
         await pm.update_project_status(project_id, "archived")
         await pm.update_project_started(project_id, False)
         return {"success": True, "project": await pm.get_project(project_id)}
@@ -587,9 +592,9 @@ class Controller:
             project.get("status") == "active"
             and project.get("leader_status") == "budget_exhausted"
         ):
-            await pm.update_leader_status(project_id, "working")
             rt = self.runtimes.get(project_id)
             if rt is not None:
+                await rt.set_leader_status("working")
                 rt._last_activity_at = datetime.now()
                 if rt._pending_triggers:
                     try:
@@ -598,6 +603,8 @@ class Controller:
                         ))
                     except RuntimeError:
                         pass
+            else:
+                await pm.update_leader_status(project_id, "working")
         return {"budget": await budget.get()}
 
     async def notify_member_task(
@@ -637,19 +644,25 @@ class Controller:
 
     async def group_chat(
         self, project_id: str, content: str, attachments=None,
+        client_message_id: Optional[str] = None,
     ) -> dict:
         """项目对话：用户消息只由 Leader 接收与回复"""
         if await self._is_container_project(project_id):
             return await self.get_project_services().chat(
                 project_id, content, attachments=attachments,
+                client_message_id=client_message_id,
             )
         rt = await self.ensure_runtime(project_id)
         if not rt:
             return {"error": "项目未启动，请先安排岗位并启动项目", "status_code": 404}
-        return await rt.leader_chat(content, attachments=attachments)
+        return await rt.leader_chat(
+            content, attachments=attachments,
+            client_message_id=client_message_id,
+        )
 
     async def chat_direct(
         self, project_id: str, id_card: str, content: str, attachments=None,
+        client_message_id: Optional[str] = None,
     ) -> dict:
         """与项目内智能体单聊；只有 Leader 可以对话；创造者不直接对话。"""
         from backend.core.talent_pool import get_talent_pool
@@ -663,13 +676,17 @@ class Controller:
         if await self._is_container_project(project_id):
             return await self.get_project_services().chat_direct(
                 project_id, id_card, content, attachments=attachments,
+                client_message_id=client_message_id,
             )
         rt = await self.ensure_runtime(project_id)
         if not rt:
             return {"error": "项目未启动，请先安排岗位并启动项目", "status_code": 404}
         if id_card != rt.leader_id_card:
             return {"error": "只能与项目 Leader 对话", "status_code": 400}
-        result = await rt.leader_chat_direct(id_card, content, attachments=attachments)
+        result = await rt.leader_chat_direct(
+            id_card, content, attachments=attachments,
+            client_message_id=client_message_id,
+        )
         return {"result": result}
 
     # ─── 信息查询 ─────────────────────────────────────────
@@ -691,6 +708,39 @@ class Controller:
             "blackboard": await rt.get_blackboard_view(),
             "chat_history": rt.get_chat_history(),
         }
+
+    async def get_project_live_state(self, project_id: str) -> dict:
+        """获取项目实时状态：Leader 状态与正在进行的执行快照。"""
+        if await self._is_container_project(project_id):
+            return await self.get_project_services().get_live_state(project_id)
+        pm = await get_project_manager()
+        row = await pm.get_project(project_id)
+        return {
+            "leader_state": (row or {}).get("leader_status")
+            or ("stopped" if not row else "working"),
+            "executions": [],
+        }
+
+    async def retry_execution(self, project_id: str, execution_id: str) -> dict:
+        """重试一条失败的用户消息执行；在启动项目服务前先拦截不可处理状态。"""
+        pm = await get_project_manager()
+        project = await pm.get_project(project_id)
+        if not project:
+            return {"error": "项目不存在", "status_code": 404}
+        if project.get("runtime_mode") != "container":
+            return {"error": "当前运行模式不支持重试执行", "status_code": 400}
+        if project.get("status") not in ("active", "completed"):
+            return {"error": "项目当前不可处理消息", "status_code": 400}
+        leader_status = project.get("leader_status")
+        if leader_status == "paused":
+            return {"error": "项目已暂停，继续项目后才能重试", "status_code": 400}
+        if leader_status == "budget_exhausted":
+            return {"error": "今日模型调用预算已到顶，请先提高上限", "status_code": 400}
+        if leader_status == "stopped":
+            return {"error": "项目已停止，不能重试", "status_code": 400}
+        return await self.get_project_services().retry_execution(
+            project_id, execution_id,
+        )
 
     async def _resource_project_check(self, project_id: str) -> Optional[dict]:
         pm = await get_project_manager()

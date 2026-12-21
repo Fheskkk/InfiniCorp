@@ -212,3 +212,28 @@ async def test_delete_removes_service_and_project_data(
     assert pid not in container_runtime._services
     assert not (data_root / "projects" / pid).exists()
 
+async def test_retry_unknown_execution_returns_404(client, container_runtime):
+    """对不存在的执行调用重试，接口返回 404 且说明执行不存在"""
+    body = await _create(client, "重试不存在")
+    pid = body["project"]["id"]
+    response = await client.post(f"/projects/{pid}/executions/does-not-exist/retry")
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "执行不存在", response.text
+    await client.delete(f"/projects/{pid}")
+
+async def test_retry_on_stopped_project_is_rejected_without_restarting_service(
+    client, container_runtime
+):
+    """项目停止后重试执行会被拒绝，且不会因为重试重新拉起项目服务"""
+    body = await _create(client, "停止后重试")
+    pid = body["project"]["id"]
+    stop = await client.post(f"/projects/{pid}/leader/stop")
+    assert stop.status_code == 200, stop.text
+    assert pid not in container_runtime._services
+
+    response = await client.post(f"/projects/{pid}/executions/any-execution-id/retry")
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "项目当前不可处理消息", response.text
+    assert pid not in container_runtime._services, "重试不应重新启动已停止的项目服务"
+    await client.delete(f"/projects/{pid}")
+

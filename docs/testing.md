@@ -6,8 +6,8 @@
 
 ## 1. 当前测试规模
 
-- 共收集 579 条测试：576 条离线测试 + 3 条真实 Docker 测试。
-- 全量离线测试 576 条：约 2 分钟（随机器负载波动）。
+- 共收集 592 条测试：589 条离线测试 + 3 条真实 Docker 测试。
+- 全量离线测试 589 条：约 2 分钟（随机器负载波动）。
 - 分层和模块只影响“跑哪些测试”，不改变任何一条测试的检查内容。
 
 ## 2. 分层
@@ -17,10 +17,10 @@
 | 静态检查 | 后端编译、Python lint、Python 类型检查、前端 lint、前端类型检查与构建 | `scripts/test.sh static` | 改后端入口/配置、改前端、发布前 | 首次约 60 秒（含一次性构建 CI 镜像/安装前端依赖），之后约 14 秒 |
 | 冒烟 | 应用能启动、默认人才库就绪、能建项目、能和 Leader 对话、能拿到首版页面、WebSocket 能连上、健康检查正常 | `scripts/test.sh smoke` | 每次改动后先跑；不确定该跑哪层时也先跑它 | 约 2.6 秒（6 条） |
 | 单元 | 纯内存逻辑：黑板条目、上下文组装、配置开关、模型配置与容器生命周期判断等 | `scripts/test.sh unit` | 改纯逻辑、改局部函数、改配置默认值 | 约 17 秒（146 条） |
-| 契约 | 前端源码和后端接口/协议对得上：API 路径、请求字段、WebSocket 帧、黑板分区 | `scripts/test.sh contract` | 改前端请求、WebSocket、后端路由或接口字段 | 约 1 秒（18 条） |
-| 集成 | 进程内 FastAPI + 真实 SQLite：项目、团队、黑板、执行、对话、容器编排等用户可见行为 | `scripts/test.sh integration` | 改后端行为、接口、数据读写；单元层通过后跑 | 约 1 分 40 秒（415 条） |
+| 契约 | 前端源码和后端接口/协议对得上：API 路径、请求字段、WebSocket 帧、黑板分区 | `scripts/test.sh contract` | 改前端请求、WebSocket、后端路由或接口字段 | 约 1 秒（19 条） |
+| 集成 | 进程内 FastAPI + 真实 SQLite：项目、团队、黑板、执行、对话、容器编排等用户可见行为 | `scripts/test.sh integration` | 改后端行为、接口、数据读写；单元层通过后跑 | 约 1 分 40 秒（429 条） |
 | 端到端（真实 Docker） | 真实容器、真实产品页面、删除重建、固定地址恢复、原地部署新版本 | `scripts/test.sh docker` | 改容器/启动/沙箱/模型网关，或发布前 | 约 58 秒（3 条，需要真实 Docker） |
-| 回归（全量离线） | 所有离线测试一起跑一遍，确认改动没有影响别的模块 | `scripts/test.sh full` | 发布前、跨模块架构调整、数据结构/迁移改动、依赖大版本升级、心里没底时 | 约 2 分钟（576 条） |
+| 回归（全量离线） | 所有离线测试一起跑一遍，确认改动没有影响别的模块 | `scripts/test.sh full` | 发布前、跨模块架构调整、数据结构/迁移改动、依赖大版本升级、心里没底时 | 约 2 分钟（589 条） |
 
 说明：
 
@@ -33,12 +33,12 @@
     `frontend/eslint.config.js`；命令 `cd frontend && npm run lint`。
   - 前端类型检查用 vue-tsc，命令 `cd frontend && npm run typecheck`；
     `npm run build` 也会先跑类型检查。
-  - 前端现有 39 处 `any` 以警告显示，不阻塞；后续逐步换成具体类型。
+  - 前端现有 37 处 `any` 以警告显示，不阻塞；后续逐步换成具体类型。
 - “回归”不是另一个目录，而是“全量离线测试”这个运行方式。行业里通常也这样做：
   回归套件是发布前跑的全部测试，不是单独的一类测试文件。
-- 集成层现在包含大部分测试（415 条），耗时接近全量。所以改一个小问题时不要跑整个集成层，
+- 集成层现在包含大部分测试（429 条），耗时接近全量。所以改一个小问题时不要跑整个集成层，
   先跑 `scripts/test.sh module <模块名>`；集成层用于后端行为面较广的改动。
-  按模块跑通常几十秒：例如 team 模块 74 条约 23 秒，execution 模块 126 条约 45 秒。
+  按模块跑通常几十秒：例如 team 模块 74 条约 23 秒，execution 模块 132 条约 45 秒。
 - 浏览器端到端测试目前没有。前端没有 JavaScript 测试框架，现有覆盖是 Python 侧对前端源码的
   契约检查；真实容器层覆盖了真实页面和固定地址。以后需要浏览器级验收时，再单独引入 Playwright。
 - 代码规范检查已经引入：Python 用 ruff，前端用 ESLint；Python 类型检查用 mypy，
@@ -50,15 +50,15 @@
 
 | 模块标记 | 覆盖功能 | 测试条数 |
 |---|---|---|
-| `module_project` | 项目生命周期、Leader 启动、产品交付与恢复、项目资源 | 87 |
+| `module_project` | 项目生命周期、Leader 启动、产品交付与恢复、项目资源 | 90 |
 | `module_team` | 人才库、岗位、招聘、创造者与人才回流 | 74 |
 | `module_blackboard` | 黑板条目、任务生命周期、可见范围与运行时入口 | 29 |
-| `module_execution` | Agent 执行、上下文、工具、并行隔离、Leader 自主循环与成长收尾 | 126 |
+| `module_execution` | Agent 执行、上下文、工具、并行隔离、Leader 自主循环、执行进度与重试、成长收尾 | 132 |
 | `module_container` | 容器生命周期、沙箱与真实 Docker 验收 | 44 |
-| `module_chat` | 对话、文件传输与 WebSocket | 21 |
+| `module_chat` | 对话、文件传输与 WebSocket | 24 |
 | `module_knowledge` | 知识与记忆的保存、同步与作用域 | 10 |
 | `module_platform` | 配置、数据目录、REST 契约、模型配置与网关、模型不可用状态、参数兼容、测试床 | 164 |
-| `module_ui` | 前端契约与活动日志界面 | 24 |
+| `module_ui` | 前端契约与活动日志界面 | 25 |
 
 ## 4. 改哪里跑哪里
 
@@ -67,7 +67,7 @@
 | `backend/core/blackboard*.py`、`blackboard_tasks.py` | `scripts/test.sh module blackboard` |
 | `backend/core/project_*.py`、`controller.py`、项目相关路由 | `scripts/test.sh module project` |
 | `backend/core/position_manager.py`、`talent_pool.py`、`creator.py`、团队相关路由 | `scripts/test.sh module team` |
-| `backend/core/execution_engine.py`、`agent_runtime.py`、`leader_runtime.py`、`leader_budget.py`、`tools.py`、`tool_broker.py`、`context_builder.py` | `scripts/test.sh module execution` |
+| `backend/core/execution_engine.py`、`execution_progress.py`、`agent_runtime.py`、`leader_runtime.py`、`leader_budget.py`、`tools.py`、`tool_broker.py`、`context_builder.py` | `scripts/test.sh module execution` |
 | `backend/core/container_manager.py`、`sandbox_runtime.py`、`runtime_mode.py` | `scripts/test.sh module container` |
 | `backend/core/file_transfer.py`、WebSocket 相关路由 | `scripts/test.sh module chat` |
 | `backend/core/knowledge_*.py`、`skill_versions.py`、`prompt_versions.py` | `scripts/test.sh module knowledge` |
@@ -101,7 +101,7 @@
 | `tests/behavior/test_event_context_assembly.py` | 每次 Agent 执行拿到自己的目标/任务/技能上下文，不串任务、不漏隐私；容器内智能体看不到平台对外地址 | 集成 | execution |
 | `tests/behavior/test_execution_growth_finalization.py` | 执行结束后记忆/技能/提示词按项目保存，下一次执行才生效 | 集成 | execution |
 | `tests/behavior/test_first_product_delivery.py` | 你提出第一个需求后能拿到可访问的页面，后续版本沿用同一地址；产品上线提示不再让智能体转告地址 | 集成（1 条冒烟） | project |
-| `tests/behavior/test_frontend.py` | 前端和后端的接口路径、请求字段、WebSocket 帧、黑板分区保持一致；产品上线后工作区直接给出可打开的完整产品地址；模型不可用时页面有提示（工作区里也看得到、不挤掉聊天输入框）并能重新检测；弹窗遮罩统一用“按下和松开都在遮罩上才关闭”；项目资源表单切换标签不丢内容 | 契约 | ui |
+| `tests/behavior/test_frontend.py` | 前端和后端的接口路径、请求字段、WebSocket 帧、黑板分区保持一致；发消息后能看到 Leader 的处理步骤、已用时、流式草稿、失败重试与完成提醒；产品上线后工作区直接给出可打开的完整产品地址；模型不可用时页面有提示（工作区里也看得到、不挤掉聊天输入框）并能重新检测；弹窗遮罩统一用“按下和松开都在遮罩上才关闭”；项目资源表单切换标签不丢内容 | 契约 | ui |
 | `tests/behavior/test_knowledge_growth.py` | 学到的技能和记忆按项目隔离保存，复制成员时带上成长 | 集成 | knowledge |
 | `tests/behavior/test_leader_autonomy_loop.py` | Leader 会自动推进、暂停/继续/停止、预算到顶/跨日恢复、完成项目 | 集成 | execution |
 | `tests/behavior/test_leader_bootstrap.py` | 新建项目会自动生成 Leader 并启动，Leader 能对话、重启后身份不变 | 集成（2 条冒烟） | project |
@@ -113,7 +113,8 @@
 | `tests/behavior/test_parallel_execution_isolation.py` | 同一成员最多并行 5 个任务，任务之间上下文/输出不串 | 集成 | execution |
 | `tests/behavior/test_product_service_url.py` | 项目产品有固定访问地址，启动/健康检查/恢复/停止按规则工作 | 集成 | project |
 | `tests/behavior/test_project_lifecycle.py` | 项目的创建、启动、停止、归档、恢复、删除按规则工作，数据不残留 | 集成 | project |
-| `tests/behavior/test_project_service.py` | 项目容器内服务能管 Leader/成员/对话/黑板/工具，重建不丢项目；宿主读取状态不会复用闲置过久的连接 | 集成 | project |
+| `tests/behavior/test_leader_progress.py` | 发消息后能看到从排队、思考、调用工具到整理回复的实时步骤；流式回复逐步出现且不露内部标记；失败时有可重试提示，重试不重复写用户消息；暂停/继续和运行中执行的状态能实时查到 | 集成 | execution |
+| `tests/behavior/test_project_service.py` | 项目容器内服务能管 Leader/成员/对话/黑板/工具，重建不丢项目；宿主读取状态不会复用闲置过久的连接；并发首次打开同一项目只建立一次事件订阅 | 集成 | project |
 | `tests/behavior/test_project_resources.py` | 你在项目表单填写资源键值备注；值注入容器命令和产品环境变量，智能体只读看到键和备注看不到值 | 集成/单元 | project |
 | `tests/behavior/test_project_store.py` | 每个项目的数据、日志、对话、文件独立保存，项目之间隔离 | 集成 | project |
 | `tests/behavior/test_recovery_matrix.py` | 容器重建后 working 项目自动恢复，其他状态不乱动 | 集成 | project |
@@ -123,8 +124,8 @@
 | `tests/behavior/test_talent_team.py` | 人才库、智能体身份、岗位框架和组队规则按约定工作 | 集成 | team |
 | `tests/behavior/test_tools.py` | Agent 的文件/命令工具可用，危险命令和越界路径被拦住 | 单元 + 集成 | execution |
 | `tests/behavior/test_unified_agent_execution.py` | Leader 和成员共用执行机制，重启/停止/预算到顶时执行状态正确 | 集成 | execution |
-| `tests/behavior/test_user_entry_cutover.py` | 用户入口切到项目服务后，建项目/对话/查询/暂停/删除仍然正常 | 集成 | project |
-| `tests/behavior/test_websocket.py` | 页面连上后能收到初始状态和后续消息，Leader 还在处理上一条时也能继续发消息，坏消息不会断开连接 | 集成（1 条冒烟） | chat |
+| `tests/behavior/test_user_entry_cutover.py` | 用户入口切到项目服务后，建项目/对话/查询/暂停/删除仍然正常；重试不存在的执行给出 404，已停止项目不会被重试重新拉起 | 集成 | project |
+| `tests/behavior/test_websocket.py` | 页面连上后能收到初始状态（含 Leader 状态与活跃执行）和后续消息，消息带的客户端标识会送达并在失败时回传，Leader 还在处理上一条时也能继续发消息，坏消息不会断开连接 | 集成（1 条冒烟） | chat |
 | `tests/unit/test_context_builder.py` | 每次执行组装给模型的上下文稳定、任务之间不串 | 单元 | execution |
 | `tests/unit/test_growth_clone.py` | 复制出的成员可以继续复制，三代身份互不相同 | 单元 | team |
 | `tests/unit/test_positions.py` | Leader 岗位不能被改名/删除/改派 | 单元 | team |

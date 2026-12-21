@@ -142,6 +142,13 @@ export const projectResourceApi = {
 }
 
 // ─── 项目 Leader ───────────────────────────────────────────
+export interface RetryExecutionResult {
+  success: boolean
+  execution_id: string
+  queued: boolean
+  already_active?: boolean
+}
+
 export const leaderApi = {
   get: (projectId: string) => req(`/projects/${projectId}/leader`),
   reopen: (projectId: string) =>
@@ -157,6 +164,8 @@ export const leaderApi = {
     req(`/projects/${projectId}/leader/budget`, {
       method: 'PUT', body: JSON.stringify({ daily_limit: dailyLimit }),
     }),
+  retryExecution: (projectId: string, executionId: string): Promise<RetryExecutionResult> =>
+    req(`/projects/${projectId}/executions/${executionId}/retry`, { method: 'POST' }),
 }
 
 // ─── 岗位安排（界面不再使用；保留给服务端与后续能力）──────────

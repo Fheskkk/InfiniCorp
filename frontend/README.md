@@ -40,8 +40,10 @@ src/
 └── components/
     ├── ProjectsView.vue        # 项目列表与新建向导
     ├── TalentPoolView.vue      # 人才库
-    ├── ProjectWorkspace.vue    # 工作区：团队、聊天、黑板、活动日志
-    ├── ChatPanel.vue           # 对话
+    ├── ProjectWorkspace.vue    # 工作区：团队、聊天、黑板、活动日志、完成提醒
+    ├── ChatPanel.vue           # 对话、失败重试、后台处理活动条
+    ├── LeaderRunCard.vue       # Leader 处理步骤卡片与流式草稿
+    ├── LiveActivityStrip.vue   # 后台活跃执行条
     ├── BlackboardPanel.vue     # 黑板六分区
     └── ActivityLogPanel.vue    # 活动日志
 ```
@@ -51,11 +53,20 @@ src/
 - **HTTP**：全部经 `src/api.ts` 的 `req()`；非 2xx 时抛出服务端 `detail`。
 - **WebSocket**：`useProjectSocket.connect(projectId)` 连接 `/ws/{project_id}`，
   断开后定时重连。消费事件：`init`、`chat`、`blackboard_update`、`bb_entry`、
-  `agent_status`、`tool_call_start`、`tool_call_done`。
-- **黑板初始数据来自 WebSocket 的 `init`**；条目详情按需通过 HTTP 懒加载。
+  `agent_status`、`tool_call_start`、`tool_call_done`、`execution_update`、
+  `execution_delta`、`leader_status`、`product_update`。
+- 用户消息采用乐观发送并携带 `client_message_id`，服务端回显后原位替换本地消息；
+  断线或发送失败时本地消息标为“未送达”，可重新发送。
+- Leader 执行进度来自 `execution_update` / `execution_delta`：用户消息下方显示处理卡片
+  （阶段、已用时、可展开步骤、流式草稿），后台执行显示在活动条里；失败提示可点击“重试”。
+- **黑板初始数据来自 WebSocket 的 `init`**，`init` 同时带上 `leader_state` 与活跃
+  `executions`；条目详情按需通过 HTTP 懒加载。
+- “完成提醒”开关保存在 `localStorage` 的 `infinicorp.notifyOnDone`；开启且页面在后台时，
+  你发的消息处理完成或失败会发送浏览器通知。
 
 ## 已知限制
 
 - 前端没有 JavaScript 测试框架；现有覆盖是 Python 侧对源码契约的静态断言。
-- 本地模式（没有 Docker）没有工具事件帧，界面上的工具调用面板会为空。
+- 本地模式（没有 Docker）没有工具事件帧，界面上的工具调用面板会为空；旧宿主调试模式
+  不产生 `execution_update` 进度事件，处理卡片只在容器统一执行链路显示。
 - 项目名称与描述的长度校验在服务端，前端向导未同步拦截。

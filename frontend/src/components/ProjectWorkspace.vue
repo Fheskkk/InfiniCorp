@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, watch, computed } from 'vue'
-import { useProjectSocket } from '../composables/useProjectSocket'
+import { useProjectSocket, type ExecutionSnapshot } from '../composables/useProjectSocket'
 import { projectApi, leaderApi, productApi, type ProjectProduct } from '../api'
 import ChatPanel from './ChatPanel.vue'
 import BlackboardPanel from './BlackboardPanel.vue'
@@ -12,10 +12,63 @@ import ModelEmptyBanner from './ModelEmptyBanner.vue'
 const props = defineProps<{ projectId: string; modelsMissing?: boolean; modelConfigError?: string }>()
 const emit = defineEmits<{ back: []; 'open-model-config': [] }>()
 
+const NOTIFY_STORAGE_KEY = 'infinicorp.notifyOnDone'
+
+const leaderError = ref('')
+const actionError = ref('')
+const notifySupported = ref(typeof Notification !== 'undefined')
+const notificationsEnabled = ref(false)
+
+function readNotifyPreference(): boolean {
+  try {
+    return localStorage.getItem(NOTIFY_STORAGE_KEY) === '1' && Notification.permission === 'granted'
+  } catch {
+    return false
+  }
+}
+
+function writeNotifyPreference(value: '0' | '1') {
+  try {
+    localStorage.setItem(NOTIFY_STORAGE_KEY, value)
+  } catch { /* 隐私模式等场景下不可用，忽略 */ }
+}
+
+if (notifySupported.value) {
+  notificationsEnabled.value = readNotifyPreference()
+}
+
+function handleExecutionFinished(exec: ExecutionSnapshot) {
+  if (!notificationsEnabled.value) return
+  if (exec.trigger_type !== 'user_message') return
+  if (exec.status !== 'succeeded' && exec.status !== 'failed') return
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+  if (!document.hidden) return
+  let title: string
+  let body: string
+  if (exec.status === 'succeeded') {
+    title = 'Leader 已回复'
+    body = (exec.content || '点击查看回复').slice(0, 80)
+  } else {
+    title = '这次处理没有完成'
+    body = exec.error ? `处理失败：${exec.error}` : '点击查看详情'
+  }
+  try {
+    new Notification(title, { body })
+  } catch { /* 发送通知失败时静默忽略 */ }
+}
+
 const {
   connected, started, mode, agents, blackboard, chatHistory,
-  connect, reset, sendGroupChat,
-} = useProjectSocket()
+  executions, leaderState: socketLeaderState, productInfo, resendLocalMessage,
+  connect, reset, sendGroupChat, sendDirectChat,
+} = useProjectSocket({ onExecutionFinished: handleExecutionFinished })
+
+// 记录最近一次 socket 状态更新时间，轮询晚于它返回时才用轮询结果兜底
+let socketStateUpdatedAt = 0
+watch(socketLeaderState, () => { socketStateUpdatedAt = Date.now() })
+watch(connected, (isConnected) => {
+  if (!isConnected) socketLeaderState.value = ''
+})
 
 const project = ref<any>(null)
 const rightPanel = ref<'blackboard' | 'activity' | 'resources'>('blackboard')
@@ -23,7 +76,6 @@ const rightPanel = ref<'blackboard' | 'activity' | 'resources'>('blackboard')
 const resourcesOpened = ref(false)
 watch(rightPanel, (panel) => { if (panel === 'resources') resourcesOpened.value = true })
 const leaderInfo = ref<any>(null)
-const leaderError = ref('')
 const product = ref<ProjectProduct | null>(null)
 const newLimit = ref<number | null>(null)
 let pollTimer: number | undefined
@@ -40,8 +92,10 @@ const STATE_LABELS: Record<string, string> = {
   completed: '已完成',
   budget_exhausted: '预算到顶',
 }
-const leaderState = computed(() => leaderInfo.value?.state || 'working')
+const leaderState = computed(() => socketLeaderState.value || leaderInfo.value?.state || 'working')
 const stateLabel = computed(() => STATE_LABELS[leaderState.value] || leaderState.value)
+const activeExecutions = computed(() =>
+  Object.values(executions.value).filter(e => e.status === 'queued' || e.status === 'running'))
 const budgetLabel = computed(() => {
   const budget = leaderInfo.value?.budget
   if (!budget) return ''
@@ -53,6 +107,16 @@ const productUrl = computed(() => {
   if (!path) return ''
   try { return new URL(path, window.location.origin).href }
   catch { return path }
+})
+watch(productInfo, (p) => {
+  if (!p) return
+  product.value = {
+    url: p.url,
+    status: p.status,
+    version: p.version,
+    updated_at: p.updated_at ?? null,
+    error: p.error ?? null,
+  }
 })
 const canPause = computed(() =>
   project.value?.status === 'active' && !['paused', 'stopped', 'completed'].includes(leaderState.value))
@@ -66,11 +130,18 @@ async function loadProject() {
 }
 
 async function loadLeader() {
+  const startedAt = Date.now()
   try {
-    leaderInfo.value = await leaderApi.get(props.projectId)
+    const data = await leaderApi.get(props.projectId)
+    leaderInfo.value = data
+    if (startedAt >= socketStateUpdatedAt && typeof data?.state === 'string') {
+      // 没有更新的实时推送时，用轮询结果纠正可能过期的顶部状态
+      socketLeaderState.value = data.state
+    }
     leaderError.value = ''
-  } catch (e: any) {
-    leaderError.value = e?.message || '读取 Leader 状态失败'
+  } catch (e: unknown) {
+    const err = e as { message?: string } | null
+    leaderError.value = err?.message || '读取 Leader 状态失败'
   }
 }
 
@@ -84,11 +155,12 @@ async function loadProduct() {
 
 async function act(action: () => Promise<any>) {
   try {
-    leaderError.value = ''
+    actionError.value = ''
     await action()
     await Promise.all([loadProject(), loadLeader()])
-  } catch (e: any) {
-    leaderError.value = e?.message || '操作失败'
+  } catch (e: unknown) {
+    const err = e as { message?: string } | null
+    actionError.value = err?.message || '操作失败'
   }
 }
 
@@ -103,15 +175,66 @@ function onStop() {
 async function onRaise() {
   const limit = Number(newLimit.value)
   if (!Number.isInteger(limit) || limit < 1) {
-    leaderError.value = '新上限必须是大于等于 1 的整数'
+    actionError.value = '新上限必须是大于等于 1 的整数'
     return
   }
   await act(() => leaderApi.raiseBudget(props.projectId, limit))
   newLimit.value = null
 }
 
+const retryingIds = ref<string[]>([])
+
+async function onRetry(executionId: string) {
+  if (!executionId || retryingIds.value.includes(executionId)) return
+  retryingIds.value = [...retryingIds.value, executionId]
+  actionError.value = ''
+  try {
+    await leaderApi.retryExecution(props.projectId, executionId)
+    await loadLeader()
+  } catch (e: unknown) {
+    const err = e as { message?: string } | null
+    actionError.value = err?.message || '重试失败'
+  } finally {
+    retryingIds.value = retryingIds.value.filter(id => id !== executionId)
+  }
+}
+
+function onResend(msg: Parameters<typeof resendLocalMessage>[0]) {
+  resendLocalMessage(msg)
+}
+
+async function toggleNotifications() {
+  if (!notifySupported.value) return
+  if (notificationsEnabled.value) {
+    notificationsEnabled.value = false
+    writeNotifyPreference('0')
+    return
+  }
+  try {
+    let permission = Notification.permission
+    if (permission === 'default') {
+      permission = await Notification.requestPermission()
+    }
+    if (permission === 'granted') {
+      notificationsEnabled.value = true
+      writeNotifyPreference('1')
+      actionError.value = ''
+    } else {
+      notificationsEnabled.value = false
+      actionError.value = '浏览器未允许通知，请在浏览器设置中开启'
+    }
+  } catch {
+    notificationsEnabled.value = false
+    actionError.value = '浏览器未允许通知，请在浏览器设置中开启'
+  }
+}
+
 function onSend(content: string, attachments: any[] = []) {
   sendGroupChat(content, attachments)
+}
+
+function onDirectSend(agentId: string, content: string, attachments: unknown[] = []) {
+  sendDirectChat(agentId, content, attachments)
 }
 
 function startPolling() {
@@ -123,12 +246,12 @@ function stopPolling() {
 }
 
 onMounted(() => {
-  reset(); connect(props.projectId); loadProject(); loadLeader(); loadProduct(); startPolling()
+  reset(); actionError.value = ''; connect(props.projectId); loadProject(); loadLeader(); loadProduct(); startPolling()
 })
 onBeforeUnmount(stopPolling)
 
 watch(() => props.projectId, (id) => {
-  reset(); connect(id); loadProject(); loadLeader(); loadProduct(); startPolling()
+  reset(); actionError.value = ''; connect(id); loadProject(); loadLeader(); loadProduct(); startPolling()
 })
 </script>
 
@@ -144,7 +267,18 @@ watch(() => props.projectId, (id) => {
 
       <div class="leader-bar">
         <span class="state-chip" :class="leaderState">{{ stateLabel }}</span>
+        <span v-if="activeExecutions.length" class="active-hint">
+          <span class="mini-spinner" aria-hidden="true"></span>处理中 {{ activeExecutions.length }} 项
+        </span>
         <span v-if="budgetLabel" class="budget">{{ budgetLabel }}</span>
+        <button
+          v-if="notifySupported"
+          type="button"
+          class="ctl-btn"
+          title="你发的消息处理完成或失败时，如果页面在后台，用浏览器通知提醒你"
+          :aria-pressed="notificationsEnabled"
+          @click="toggleNotifications"
+        >{{ notificationsEnabled ? '🔔 完成提醒：开' : '🔕 完成提醒：关' }}</button>
         <button v-if="canPause" class="ctl-btn" @click="onPause">暂停</button>
         <button v-if="canResume" class="ctl-btn" @click="onResume">继续</button>
         <button v-if="canStop" class="ctl-btn danger" @click="onStop">停止</button>
@@ -152,7 +286,7 @@ watch(() => props.projectId, (id) => {
           <input v-model.number="newLimit" class="limit-input" type="number" min="1" placeholder="新上限" />
           <button class="ctl-btn" @click="onRaise">提高上限</button>
         </template>
-        <span v-if="leaderError" class="ctl-error">{{ leaderError }}</span>
+        <span v-if="actionError || leaderError" class="ctl-error">{{ actionError || leaderError }}</span>
       </div>
     </div>
 
@@ -171,8 +305,12 @@ watch(() => props.projectId, (id) => {
           activeAgent="group"
           :agents="agents.map(a => ({ ...a, id: a.id_card }))"
           :projectId="props.projectId"
+          :executions="executions"
+          :retrying="retryingIds"
           @send="onSend"
-          @directSend="() => {}"
+          @directSend="onDirectSend"
+          @retry="onRetry"
+          @resend="onResend"
         />
       </div>
     </div>
@@ -207,6 +345,9 @@ watch(() => props.projectId, (id) => {
 .state-chip.budget_exhausted, .state-chip.stopped { color: var(--status-error); }
 .state-chip.completed { color: var(--accent-blue, #58a6ff); }
 .budget { font-size: 11px; color: var(--text-muted); }
+.active-hint { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-accent); }
+.mini-spinner { width: 10px; height: 10px; border: 1.5px solid var(--border-primary); border-top-color: var(--accent-blue); border-radius: 50%; animation: leader-spin 0.8s linear infinite; flex-shrink: 0; }
+@keyframes leader-spin { to { transform: rotate(360deg); } }
 .ctl-btn { background: var(--bg-tertiary); color: var(--text-secondary); font-size: 11px; padding: 3px 9px; border-radius: var(--radius-sm); }
 .ctl-btn:hover { color: var(--text-primary); }
 .ctl-btn.danger:hover { color: var(--status-error); }
