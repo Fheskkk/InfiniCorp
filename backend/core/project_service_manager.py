@@ -66,6 +66,8 @@ class ProjectServiceManager:
         self._services: dict[str, ProjectService] = {}
         self._clients: dict[str, httpx.AsyncClient] = {}
         self._subscriptions: dict[str, asyncio.Task] = {}
+        # 同一项目首次访问可能被多个请求并发触发，必须串行启动，避免重复订阅事件
+        self._start_locks: dict[str, asyncio.Lock] = {}
         self._broadcast_fn = None
         self._container_manager = None
         if use_docker:
@@ -147,32 +149,37 @@ class ProjectServiceManager:
                 pass
 
     async def ensure_started(self, project_id: str) -> None:
-        if project_id in self._services or project_id in self._clients:
-            return
-        project = await self._global_project(project_id)
-        if project is None or project.get("runtime_mode") != "container":
-            raise RuntimeError("不是容器运行项目")
-        if self.use_docker:
-            await self._container_manager.ensure(project_id)
-            status = self._container_manager.status(project_id)
-            if not status.get("service_url"):
-                raise RuntimeError("项目服务端口未就绪")
-            client = _new_project_client(status["service_url"])
-            await self._wait_ready(client)
-            self._clients[project_id] = client
-            self._subscriptions[project_id] = asyncio.create_task(
-                self._pump_ws(project_id, status["service_url"])
-            )
-        else:
-            service = ProjectService(project_id, data_root=self.data_root)
-            await service.start()
-            service.store.append_runtime_log("非容器隔离、非目标运行架构：进程内开发模式")
-            self._services[project_id] = service
-            self._subscriptions[project_id] = asyncio.create_task(
-                self._pump_inprocess(project_id, service)
-            )
-        pm = await get_project_manager()
-        await pm.update_project_started(project_id, True)
+        lock = self._start_locks.get(project_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._start_locks[project_id] = lock
+        async with lock:
+            if project_id in self._services or project_id in self._clients:
+                return
+            project = await self._global_project(project_id)
+            if project is None or project.get("runtime_mode") != "container":
+                raise RuntimeError("不是容器运行项目")
+            if self.use_docker:
+                await self._container_manager.ensure(project_id)
+                status = self._container_manager.status(project_id)
+                if not status.get("service_url"):
+                    raise RuntimeError("项目服务端口未就绪")
+                client = _new_project_client(status["service_url"])
+                await self._wait_ready(client)
+                self._clients[project_id] = client
+                self._subscriptions[project_id] = asyncio.create_task(
+                    self._pump_ws(project_id, status["service_url"])
+                )
+            else:
+                service = ProjectService(project_id, data_root=self.data_root)
+                await service.start()
+                service.store.append_runtime_log("非容器隔离、非目标运行架构：进程内开发模式")
+                self._services[project_id] = service
+                self._subscriptions[project_id] = asyncio.create_task(
+                    self._pump_inprocess(project_id, service)
+                )
+            pm = await get_project_manager()
+            await pm.update_project_started(project_id, True)
 
     @staticmethod
     async def _wait_ready(client: httpx.AsyncClient, timeout: float = 30.0):

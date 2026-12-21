@@ -366,3 +366,88 @@ async def test_leader_polling_opens_new_connection_after_idle(db, data_root):
         await db.commit()
         server.shutdown()
         server.server_close()
+
+
+async def test_concurrent_first_access_opened_only_once(db, data_root, monkeypatch):
+    """页面同时发出多个请求打开同一容器项目时，只连一次项目服务，同一条聊天只显示一次"""
+    import websockets
+    from backend.core.project_manager import get_project_manager
+    from backend.core.project_service_manager import ProjectServiceManager
+
+    class _SlowContainerManager:
+        async def ensure(self, project_id: str):
+            # 模拟容器拉起的耗时，让并发请求确实同时进入 ensure_started
+            await asyncio.sleep(0.05)
+
+        def status(self, project_id: str) -> dict:
+            return {"service_url": "http://127.0.0.1:1"}
+
+        async def stop(self, project_id: str):
+            return None
+
+        async def remove(self, project_id: str):
+            return None
+
+    class _FakeSocket:
+        def __init__(self, queue: asyncio.Queue):
+            self.queue = queue
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await self.queue.get()
+
+    opened: list[asyncio.Queue] = []
+
+    def fake_connect(url: str):
+        queue: asyncio.Queue = asyncio.Queue()
+        opened.append(queue)
+        return _FakeSocket(queue)
+
+    async def noop_wait_ready(client, timeout: float = 30.0):
+        return None
+
+    monkeypatch.setattr(websockets, "connect", fake_connect)
+    monkeypatch.setattr(ProjectServiceManager, "_wait_ready", staticmethod(noop_wait_ready))
+
+    pid = f"dup-{uuid.uuid4().hex[:6]}"
+    pm = await get_project_manager()
+    await pm.create_containerized_project(pid, "并发打开项目", "", LEADER_ID)
+    broadcasts: list[dict] = []
+    manager = ProjectServiceManager(
+        data_root=data_root,
+        use_docker=True,
+        container_manager_factory=lambda _root: _SlowContainerManager(),
+    )
+
+    async def record(project_id: str, message: dict):
+        if project_id == pid:
+            broadcasts.append(message)
+
+    manager.set_ws_broadcast(record)
+    try:
+        await asyncio.gather(*(manager.ensure_started(pid) for _ in range(3)))
+        await asyncio.sleep(0)
+        assert len(opened) == 1, (
+            f"并发首次打开同一个项目只应建立一条事件连接，实际建立了 {len(opened)} 条"
+        )
+        event = {"type": "chat", "data": {"id": "m1", "content": "你好"}}
+        for queue in opened:
+            queue.put_nowait(json.dumps(event, ensure_ascii=False))
+        await asyncio.sleep(0.05)
+        chat_events = [m for m in broadcasts if m.get("type") == "chat"]
+        assert len(chat_events) == 1, (
+            f"同一条聊天事件只应推送给页面一次，实际推送了 {len(chat_events)} 次：{chat_events}"
+        )
+    finally:
+        await manager._stop_transport(pid)
+        await asyncio.sleep(0)
+        await db.execute("DELETE FROM projects WHERE id = ?", (pid,))
+        await db.commit()
