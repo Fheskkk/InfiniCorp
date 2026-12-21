@@ -55,7 +55,7 @@
 `GET /api/model-status` 与 `POST /api/model-status/check`：后者向默认模型发一条带工具定义和
 temperature 的 16 token 以内的检测请求，形状与智能体的真实调用一致。前端顶部横幅据此显示。
 
-参数兼容：新一批模型会拒绝平台默认带上的 `temperature`、`max_tokens` 等可选参数（例如
+参数兼容：新一批模型会拒绝平台默认带上的 `temperature` 或调用方显式传入的 `max_tokens` 等可选参数（例如
 “does not support non-default temperature”）。网关转发时，上游返回 400（或 422），错误说明里点名了
 我们发出的 `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` 之一并明确说“不支持/
 已弃用/只能设为某值”，就去掉该参数重试；点名 `max_tokens` 并提示改用 `max_completion_tokens`
@@ -109,10 +109,16 @@ Leader 与普通成员共用 `AgentExecutionEngine`。每次执行创建临时�
 执行过程通过项目 WebSocket 实时推送：`execution_update` 发送完整进度快照（阶段、步骤、
 中文工具摘要与耗时、流式回复草稿、失败原因），`execution_delta` 发送可见回复增量（会去掉
 `leader-meta` 内部块）。模型客户端在提供流式工具调用能力时优先流式输出，否则自动回退普通调用。
-用户消息执行失败时，会在对话中写入可重试的失败提示；重试复用原用户消息和执行输入，不重复
-插入用户消息，同一条消息已有排队/运行中的执行或已经成功时不会再次创建执行。Leader 状态变更
-通过 `leader_status` 推送，产品状态变更通过 `product_update` 推送；WebSocket `init` 携带
-`leader_state` 与当前排队/运行中的 `executions`，刷新或重连后可恢复处理卡片。
+模型密钥由用户提供，客户端默认不传 `max_tokens`，把输出长度和费用交给用户自己的模型服务与
+密钥额度控制，不额外加一层可能过早截断的上限；调用方需要时仍可显式传入。推理模型（如
+deepseek-flash）的思考内容也计入模型服务的输出额度，所以收到 `finish_reason=length` 时不再把
+空正文当正常回复，而是抛出明确的截断错误，并据此生成失败原因和处理建议。
+用户消息执行失败时，会在对话中写入可重试的失败提示（记录 `error_code` 与 `hint`）；重试复用
+原用户消息和执行输入，不重复插入用户消息，同一条消息已有排队/运行中的执行或已经成功时不会
+再次创建执行。初始化聊天历史时会对照已成功的用户消息执行，给被重试解决的旧失败提示补上
+`resolved` 标记，刷新后仍能看出该消息已重试成功。Leader 状态变更通过 `leader_status` 推送，
+产品状态变更通过 `product_update` 推送；WebSocket `init` 携带 `leader_state` 与当前排队/
+运行中的 `executions`，刷新或重连后可恢复处理卡片。
 
 持久提示词只写身份、方法与标准，不绑定黑板协议、宿主环境或具体托管架构。
 

@@ -353,9 +353,22 @@ async def test_empty_reply_failure_card_and_retry_without_duplicate_user_message
             failure_meta = failure_message["meta"]
             assert failure_meta["kind"] == "execution_failure", failure_meta
             assert failure_meta["error"] == "模型本次没有返回内容", failure_meta
+            assert failure_meta["error_code"] == "model_empty", failure_meta
+            assert "重试" in failure_meta["hint"], failure_meta
             assert failure_meta["retryable"] is True, failure_meta
             assert failure_meta["message_id"] == user_message["id"], failure_meta
             assert failure_meta["client_message_id"] == "client-retry-1", failure_meta
+
+            before_retry = await service.runtime.chat_history_for_init()
+            before_failure = [
+                message for message in before_retry
+                if message["role"] == "system"
+                and (message.get("meta") or {}).get("kind") == "execution_failure"
+            ]
+            assert len(before_failure) == 1, before_failure
+            assert before_failure[0]["meta"].get("resolved") is not True, (
+                f"还没重试成功时不应标记为已解决：{before_failure[0]}"
+            )
 
             failed_updates = _execution_updates(first_events)
             assert failed_updates, "失败执行也应推送进度快照"
@@ -422,6 +435,37 @@ async def test_empty_reply_failure_card_and_retry_without_duplicate_user_message
             ]
             assert len(user_history) == 1, f"聊天历史中该用户消息应只有一条：{history}"
             assert user_history[0]["id"] == user_message["id"], user_history[0]
+            assistant_meta = [
+                message.get("meta") or {}
+                for message in history if message["role"] == "assistant"
+            ]
+            assert any(
+                meta.get("message_id") == user_message["id"]
+                and meta.get("execution_id") == new_id
+                for meta in assistant_meta
+            ), f"成功回复应关联回原用户消息与执行：{assistant_meta}"
+
+            init_history = await service.runtime.chat_history_for_init()
+            resolved_failures = [
+                message for message in init_history
+                if message["role"] == "system"
+                and (message.get("meta") or {}).get("kind") == "execution_failure"
+            ]
+            assert len(resolved_failures) == 1, resolved_failures
+            resolved_meta = resolved_failures[0]["meta"]
+            assert resolved_meta.get("resolved") is True, (
+                f"重试成功后刷新页面，旧失败提示应显示为已解决：{resolved_meta}"
+            )
+            assert resolved_meta.get("resolved_execution_id") == new_id, resolved_meta
+            state = await service.get_state()
+            state_failures = [
+                message for message in state["chat_history"]
+                if message["role"] == "system"
+                and (message.get("meta") or {}).get("kind") == "execution_failure"
+            ]
+            assert state_failures and state_failures[0]["meta"].get("resolved") is True, (
+                state_failures
+            )
 
             all_rows = await service.store.db.fetch_all(
                 "SELECT * FROM conversations WHERE project_id = ?", ("project-a",)
@@ -448,6 +492,43 @@ async def test_empty_reply_failure_card_and_retry_without_duplicate_user_message
             assert payload["metadata"]["client_message_id"] == "client-retry-1", (
                 payload
             )
+        finally:
+            service.unsubscribe(events)
+
+
+async def test_truncated_model_reply_shows_reason_and_guidance(tmp_path, fake_llm):
+    """模型思考内容太长被截断时，用户能看到具体原因和可操作的处理建议"""
+    from backend.llm.client import MODEL_TRUNCATED_MESSAGE
+
+    async with running_project(tmp_path) as service:
+        events = service.subscribe()
+        try:
+            def raise_truncated(messages):
+                raise RuntimeError(MODEL_TRUNCATED_MESSAGE)
+
+            fake_llm.responder = raise_truncated
+            result = await service.chat(
+                "请分析这一大段代码", client_message_id="client-truncated-1",
+            )
+            assert result == {"results": {}}, result
+            emitted = _drain(events)
+            system_messages = [
+                event["data"] for event in emitted
+                if event.get("type") == "chat"
+                and isinstance(event.get("data"), dict)
+                and event["data"]["role"] == "system"
+            ]
+            assert len(system_messages) == 1, system_messages
+            message = system_messages[0]
+            assert "截断" in message["content"], message
+            meta = message["meta"]
+            assert meta["error"] == MODEL_TRUNCATED_MESSAGE, meta
+            assert meta["error_code"] == "model_output_truncated", meta
+            assert "拆小" in meta["hint"] and "其他模型" in meta["hint"], meta
+
+            updates = _execution_updates(emitted)
+            assert updates and updates[-1]["status"] == "failed", updates
+            assert updates[-1]["error"] == MODEL_TRUNCATED_MESSAGE, updates[-1]
         finally:
             service.unsubscribe(events)
 

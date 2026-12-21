@@ -706,7 +706,7 @@ class Controller:
             "mode": rt.mode,
             "agents": rt.get_agents_info(),
             "blackboard": await rt.get_blackboard_view(),
-            "chat_history": rt.get_chat_history(),
+            "chat_history": await rt.chat_history_for_init(),
         }
 
     async def get_project_live_state(self, project_id: str) -> dict:

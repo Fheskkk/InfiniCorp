@@ -1074,6 +1074,68 @@ class ProjectRuntime:
     def get_chat_history(self, limit: int = 100) -> list[dict]:
         return [self._msg_to_dict(m) for m in self.chat_history[-limit:]]
 
+    async def chat_history_for_init(self, limit: int = 100) -> list[dict]:
+        """初始化用的聊天历史：给已经被后续成功重试处理的失败提示补上已解决标记。"""
+        messages = self.get_chat_history(limit)
+        has_failure = any(
+            message.get("role") == "system"
+            and isinstance(message.get("meta"), dict)
+            and message["meta"].get("kind") == "execution_failure"
+            for message in messages
+        )
+        if not has_failure:
+            return messages
+        db = getattr(self.project_manager, "db", None)
+        if db is None:
+            return messages
+        try:
+            rows = await db.fetch_all(
+                "SELECT e.execution_id, re.payload FROM agent_executions e "
+                "JOIN runtime_events re ON re.event_id = e.trigger_event_id "
+                "WHERE e.project_id = ? AND e.status = 'succeeded' "
+                "AND e.trigger_type = 'user_message'",
+                (self.project_id,),
+            )
+        except Exception as exc:
+            print(f"[运行时] 读取消息处理结果失败: {exc}")
+            return messages
+        resolved: dict[str, str] = {}
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            meta = payload.get("metadata") if isinstance(payload, dict) else None
+            if not isinstance(meta, dict):
+                continue
+            execution_id = row["execution_id"]
+            message_id = meta.get("message_id")
+            client_message_id = meta.get("client_message_id")
+            if message_id:
+                resolved[message_id] = execution_id
+            if client_message_id:
+                resolved.setdefault(client_message_id, execution_id)
+        if not resolved:
+            return messages
+        annotated: list[dict] = []
+        for message in messages:
+            meta = message.get("meta")
+            if (
+                message.get("role") == "system"
+                and isinstance(meta, dict)
+                and meta.get("kind") == "execution_failure"
+            ):
+                key = meta.get("message_id") or meta.get("client_message_id")
+                resolved_by = resolved.get(key)
+                if resolved_by:
+                    message = dict(message)
+                    meta = dict(meta)
+                    meta["resolved"] = True
+                    meta["resolved_execution_id"] = resolved_by
+                    message["meta"] = meta
+            annotated.append(message)
+        return annotated
+
     def _msg_to_dict(self, msg: ChatMessage) -> dict:
         return {
             "id": msg.id, "role": msg.role, "content": msg.content,

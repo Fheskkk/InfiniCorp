@@ -84,6 +84,8 @@ def test_leader_progress_ui_and_retry_contract(api_src, socket_src):
     run_card = _read("frontend/src/components/LeaderRunCard.vue")
     strip = _read("frontend/src/components/LiveActivityStrip.vue")
     workspace = _read("frontend/src/components/ProjectWorkspace.vue")
+    failure_panel = _read("frontend/src/components/MessageFailurePanel.vue")
+    failures = _read("frontend/src/composables/messageFailures.ts")
 
     # 发送即显示用户消息，并带上客户端消息标识用于回显合并
     assert "client_message_id" in socket_src
@@ -101,6 +103,15 @@ def test_leader_progress_ui_and_retry_contract(api_src, socket_src):
     # 失败明确提示并支持重试；重试期间禁用，成功后不再重复重试
     assert "execution_failure" in chat and "failure-card" in chat
     assert "重试" in chat and "重试中…" in chat and "已重新处理" in chat
+    # 同一消息的多次失败/重试合并到消息下方：显示次数、每次尝试、原因与处理建议
+    assert "MessageFailurePanel" in chat and "failureSummaries" in chat
+    assert "isAttachedFailure" in chat
+    assert "groupFailuresByMessage" in failures and "summarizeMessageFailures" in failures
+    assert "处理失败（已尝试" in failures and "正在重试" in failures
+    assert "重试后已成功" in failures
+    assert "查看尝试记录" in failure_panel and "原因：" in failure_panel
+    assert "可以把需求拆小一些再发送" in failures
+    assert "meta.resolved" in failures
     assert "retryExecution" in api_src
     assert "executions/${executionId}/retry" in api_src
     assert "method: 'POST'" in api_src

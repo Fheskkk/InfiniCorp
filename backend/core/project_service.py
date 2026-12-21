@@ -216,7 +216,7 @@ class ProjectService:
             "mode": runtime.mode,
             "agents": runtime.get_agents_info(),
             "blackboard": await runtime.get_blackboard_view(),
-            "chat_history": runtime.get_chat_history(),
+            "chat_history": await runtime.chat_history_for_init(),
         }
 
     async def get_live_state(self) -> dict:

@@ -2,8 +2,15 @@
 import { ref, nextTick, watch, computed } from 'vue'
 import { fileApi, fileUrl } from '../api'
 import type { ExecutionSnapshot } from '../composables/useProjectSocket'
+import {
+  failureHint,
+  groupFailuresByMessage,
+  summarizeMessageFailures,
+  type MessageFailureSummary,
+} from '../composables/messageFailures'
 import LeaderRunCard from './LeaderRunCard.vue'
 import LiveActivityStrip from './LiveActivityStrip.vue'
+import MessageFailurePanel from './MessageFailurePanel.vue'
 
 const props = withDefaults(defineProps<{
   messages: any[]
@@ -134,6 +141,7 @@ function failureRetrying(meta: Record<string, unknown> | null | undefined): bool
 }
 
 function failureResolved(meta: Record<string, unknown> | null | undefined): boolean {
+  if (meta && meta.resolved === true) return true
   return executionsForFailure(meta).some(e => e.status === 'succeeded')
 }
 
@@ -141,6 +149,39 @@ function onRetryClick(meta: Record<string, unknown> | null | undefined) {
   const executionId = metaText(meta, 'execution_id')
   if (!executionId || failureRetrying(meta) || failureResolved(meta)) return
   emit('retry', executionId)
+}
+
+const failureGrouping = computed(() => groupFailuresByMessage(props.messages))
+
+const failureSummaries = computed<Record<string, MessageFailureSummary>>(() => {
+  const result: Record<string, MessageFailureSummary> = {}
+  for (const msg of props.messages) {
+    if (msg.role !== 'user' || !msg.id) continue
+    const summary = summarizeMessageFailures(
+      msg,
+      failureGrouping.value.byMessage[msg.id],
+      props.executions,
+      props.retrying,
+    )
+    if (summary) result[msg.id] = summary
+  }
+  return result
+})
+
+function isAttachedFailure(msg: { id?: string } | null | undefined): boolean {
+  if (!msg?.id) return false
+  return failureGrouping.value.attachedIds.has(String(msg.id))
+}
+
+function orphanFailureHint(meta: Record<string, unknown> | null | undefined): string {
+  if (!meta) return ''
+  return failureHint(metaText(meta, 'error'), metaText(meta, 'hint'))
+}
+
+function onSummaryRetry(messageId: string) {
+  const summary = failureSummaries.value[messageId]
+  if (!summary || !summary.canRetry || summary.retrying) return
+  emit('retry', summary.retryExecutionId)
 }
 
 function handleSend() {
@@ -327,20 +368,26 @@ function renderMarkdown(text: string) {
 
         <!-- 系统消息 -->
         <template v-if="msg.role === 'system'">
-          <div v-if="msg.meta?.kind === 'execution_failure'" class="failure-card" role="alert">
-            <div class="failure-body">
-              <span class="failure-icon" aria-hidden="true">⚠️</span>
-              <span class="failure-text">{{ msg.content }}</span>
+          <template v-if="msg.meta?.kind === 'execution_failure'">
+            <!-- 已归属到用户消息的失败提示在消息下方统一展示；这里只兜底旧数据或找不到原消息的情况 -->
+            <div v-if="!isAttachedFailure(msg)" class="failure-card" role="alert">
+              <div class="failure-body">
+                <span class="failure-icon" aria-hidden="true">⚠️</span>
+                <div class="failure-content">
+                  <span class="failure-text">{{ msg.content }}</span>
+                  <span v-if="orphanFailureHint(msg.meta)" class="failure-hint">{{ orphanFailureHint(msg.meta) }}</span>
+                </div>
+              </div>
+              <button
+                v-if="msg.meta.retryable && !failureResolved(msg.meta)"
+                type="button"
+                class="retry-btn"
+                :disabled="failureRetrying(msg.meta)"
+                @click="onRetryClick(msg.meta)"
+              >{{ failureRetrying(msg.meta) ? '重试中…' : '重试' }}</button>
+              <span v-else-if="failureResolved(msg.meta)" class="retry-done">已重新处理</span>
             </div>
-            <button
-              v-if="msg.meta.retryable && !failureResolved(msg.meta)"
-              type="button"
-              class="retry-btn"
-              :disabled="failureRetrying(msg.meta)"
-              @click="onRetryClick(msg.meta)"
-            >{{ failureRetrying(msg.meta) ? '重试中…' : '重试' }}</button>
-            <span v-else-if="failureResolved(msg.meta)" class="retry-done">已重新处理</span>
-          </div>
+          </template>
           <div v-else class="system-msg">
             <span class="system-text">{{ msg.content }}</span>
           </div>
@@ -387,6 +434,11 @@ function renderMarkdown(text: string) {
               :execution="exec"
             />
           </div>
+          <MessageFailurePanel
+            v-if="failureSummaries[msg.id]"
+            :summary="failureSummaries[msg.id]"
+            @retry="onSummaryRetry(msg.id)"
+          />
         </template>
 
         <!-- 智能体消息 -->
@@ -739,8 +791,21 @@ function renderMarkdown(text: string) {
   flex-shrink: 0;
 }
 
+.failure-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .failure-text {
   line-height: 1.5;
+  word-break: break-word;
+}
+
+.failure-hint {
+  line-height: 1.5;
+  color: #f0d0ce;
   word-break: break-word;
 }
 

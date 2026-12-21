@@ -46,6 +46,37 @@ def _preview(text: str, limit: int = 120) -> str:
     return compact[: limit - 1] + "…"
 
 
+def failure_presentation(error: Optional[str]) -> tuple[str, str, str]:
+    """把失败原因转成用户看得懂的原因、处理建议和机器码。"""
+    detail = (error or "未知错误").strip()[:300] or "未知错误"
+    lowered = detail.lower()
+    if "输出达到上限被截断" in detail or "输出被截断" in detail:
+        return (
+            "model_output_truncated",
+            f"这次没有生成回复：{detail}。可以把需求拆小一些再发送，或切换模型后重试。",
+            "模型这次思考内容太长，把输出额度用完了。可以把需求拆小一些再发送，"
+            "或者切换到其他模型后重试。",
+        )
+    if detail == "模型本次没有返回内容":
+        return (
+            "model_empty",
+            "这次没有生成回复：模型本次没有返回内容（可能是模型服务暂时不稳定）。"
+            "可以点击重试；连续失败时请稍后再试，或切换模型。",
+            "可能是模型服务暂时不稳定。可以先点击重试；连续失败时稍后再试，或切换模型。",
+        )
+    if "timeout" in lowered or "timed out" in lowered or "超时" in detail:
+        return (
+            "model_timeout",
+            "这次没有生成回复：模型服务响应超时，请稍后再点击重试。",
+            "模型服务响应超时，稍微等一下再点击重试。",
+        )
+    return (
+        "execution_failed",
+        f"这次处理没有完成：{detail}。可以点击重试；如果多次失败，请稍后再试或切换模型。",
+        "可以点击重试；如果多次失败，请稍后再试，或切换模型。",
+    )
+
+
 class AgentExecutionEngine:
     """一个项目内的执行队列；不为 Leader 建立第二套执行语义。"""
 
@@ -740,7 +771,13 @@ class AgentExecutionEngine:
         if error is None and isinstance(agent, LeaderRuntime):
             visible, meta = parse_leader_reply(content)
             content = visible
-            await self.runtime._emit_agent_msg(agent, visible, "group", meta=meta)
+            reply_meta = dict(meta)
+            if metadata.get("message_id"):
+                reply_meta["message_id"] = metadata["message_id"]
+                reply_meta["execution_id"] = execution_id
+            if metadata.get("client_message_id"):
+                reply_meta["client_message_id"] = metadata["client_message_id"]
+            await self.runtime._emit_agent_msg(agent, visible, "group", meta=reply_meta)
         if metadata.get("task_id"):
             task = await self.blackboard_tasks.get(metadata["task_id"])
             is_product_slice = bool(task and task.get("task_type") == "product_slice")
@@ -826,19 +863,13 @@ class AgentExecutionEngine:
             and record["agent_id"] == self.runtime.leader_id_card
             and record["trigger_type"] == "user_message"
         ):
-            if error == "模型本次没有返回内容":
-                failure_text = (
-                    "这次没有生成回复：模型本次没有返回内容。"
-                    "你可以点击重试，或换一种说法再发送。"
-                )
-            else:
-                detail_error = error or "未知错误"
-                detail_error = detail_error[:300]
-                failure_text = f"这次处理没有完成：{detail_error}。你可以点击重试。"
+            error_code, failure_text, failure_hint = failure_presentation(error)
             failure_meta = {
                 "kind": "execution_failure",
                 "execution_id": execution_id,
                 "error": error or "未知错误",
+                "error_code": error_code,
+                "hint": failure_hint,
                 "retryable": True,
                 "message_id": metadata.get("message_id"),
                 "client_message_id": metadata.get("client_message_id"),
