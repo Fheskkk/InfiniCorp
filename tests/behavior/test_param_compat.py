@@ -301,7 +301,8 @@ async def test_host_client_retries_without_rejected_temperature():
     assert [("temperature" in p) for p in upstream.payloads] == [True, False]
     assert await client.chat([{"role": "user", "content": "再来一次"}]) == "ok"
     assert len(upstream.payloads) == 3 and "temperature" not in upstream.payloads[2]
-    assert upstream.payloads[2]["max_tokens"] == 2048
+    assert "max_tokens" not in upstream.payloads[2], "默认不额外限制输出上限"
+    assert upstream.payloads[2]["messages"] == [{"role": "user", "content": "再来一次"}]
 
 
 async def test_host_client_renames_max_tokens_and_keeps_tools():
@@ -314,7 +315,9 @@ async def test_host_client_renames_max_tokens_and_keeps_tools():
     upstream = Upstream(rule)
     client = _host_client(upstream)
     tools = [{"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}]
-    assert await client.chat_with_tools([{"role": "user", "content": "你好"}], tools) == "ok"
+    assert await client.chat_with_tools(
+        [{"role": "user", "content": "你好"}], tools, max_tokens=2048,
+    ) == "ok"
     retried = upstream.payloads[1]
     assert retried["max_completion_tokens"] == 2048 and "max_tokens" not in retried
     assert retried["tools"] == tools

@@ -198,6 +198,7 @@ MODULE_BY_FILE = {
     "test_user_entry_cutover.py": "project",
     "test_websocket.py": "chat",
     "test_context_builder.py": "execution",
+    "test_llm_client.py": "execution",
     "test_growth_clone.py": "team",
     "test_positions.py": "team",
     "test_sandbox_restart.py": "container",

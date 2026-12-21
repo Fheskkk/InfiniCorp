@@ -5,7 +5,7 @@ import os
 import json
 import openai
 from openai import AsyncOpenAI
-from typing import AsyncGenerator, Union
+from typing import AsyncGenerator, Optional, Union
 
 from backend.core.model_config import (
     DEFAULT_MODEL_ALIAS,
@@ -13,6 +13,21 @@ from backend.core.model_config import (
 )
 from backend.core.runtime_config import load_runtime_config
 from backend.llm import param_compat
+
+
+MODEL_TRUNCATED_MESSAGE = "模型思考内容过长，输出达到上限被截断"
+
+
+class ModelOutputTruncatedError(RuntimeError):
+    """模型输出达到上限被截断（没有完整正文或工具调用）。"""
+
+
+def _request_options(temperature: float, max_tokens: Optional[int]) -> dict:
+    """组装模型请求的可选参数；默认不传 max_tokens，由模型服务按自身上限约束输出。"""
+    options: dict = {"temperature": temperature}
+    if max_tokens is not None:
+        options["max_tokens"] = max_tokens
+    return options
 
 
 def _in_project_container() -> bool:
@@ -84,42 +99,55 @@ class LLMClient:
         self,
         messages: list[dict],
         temperature: float = 0.7,
-        max_tokens: int = 2048,
+        max_tokens: Optional[int] = None,
     ) -> str:
         """同步调用，返回完整回复"""
         response = await self._create(
             model=self.model,
             messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
+            **_request_options(temperature, max_tokens),
         )
-        return response.choices[0].message.content or ""
+        choice = response.choices[0]
+        if getattr(choice, "finish_reason", None) == "length":
+            raise ModelOutputTruncatedError(MODEL_TRUNCATED_MESSAGE)
+        return choice.message.content or ""
 
     async def chat_stream(
         self,
         messages: list[dict],
         temperature: float = 0.7,
-        max_tokens: int = 2048,
+        max_tokens: Optional[int] = None,
     ) -> AsyncGenerator[str, None]:
         """流式调用，逐块返回回复"""
         stream = await self._create(
             model=self.model,
             messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
             stream=True,
+            **_request_options(temperature, max_tokens),
         )
-        async for chunk in stream:
-            delta = chunk.choices[0].delta
-            if delta.content:
-                yield delta.content
+        finish_reason = None
+        try:
+            async for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                if getattr(choice, "finish_reason", None):
+                    finish_reason = choice.finish_reason
+                delta = getattr(choice, "delta", None)
+                if delta is not None and delta.content:
+                    yield delta.content
+        finally:
+            await self._close_stream(stream)
+        if finish_reason == "length":
+            raise ModelOutputTruncatedError(MODEL_TRUNCATED_MESSAGE)
 
     async def chat_with_tools(
         self,
         messages: list[dict],
         tools: list[dict],
         temperature: float = 0.7,
-        max_tokens: int = 2048,
+        max_tokens: Optional[int] = None,
     ) -> Union[str, dict]:
         """
         带工具调用的对话
@@ -138,11 +166,11 @@ class LLMClient:
             model=self.model,
             messages=messages,
             tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
+            **_request_options(temperature, max_tokens),
         )
 
-        message = response.choices[0].message
+        choice = response.choices[0]
+        message = choice.message
 
         # 检查是否有工具调用
         if message.tool_calls:
@@ -166,6 +194,8 @@ class LLMClient:
                 "content": message.content or "",
             }
 
+        if getattr(choice, "finish_reason", None) == "length":
+            raise ModelOutputTruncatedError(MODEL_TRUNCATED_MESSAGE)
         return message.content or ""
 
     async def chat_with_tools_stream(
@@ -173,7 +203,7 @@ class LLMClient:
         messages: list[dict],
         tools: list[dict],
         temperature: float = 0.7,
-        max_tokens: int = 2048,
+        max_tokens: Optional[int] = None,
         on_text_delta=None,
     ) -> Union[str, dict]:
         """流式带工具调用对话：正文增量实时回调，返回与 chat_with_tools 相同结构。"""
@@ -181,19 +211,21 @@ class LLMClient:
             model=self.model,
             messages=messages,
             tools=tools,
-            temperature=temperature,
-            max_tokens=max_tokens,
             stream=True,
+            **_request_options(temperature, max_tokens),
         )
         content_parts: list[str] = []
         tool_parts: dict[int, dict] = {}
         next_index = 0
+        finish_reason = None
         try:
             async for chunk in stream:
                 choices = getattr(chunk, "choices", None) or []
                 if not choices:
                     continue
                 choice = choices[0]
+                if getattr(choice, "finish_reason", None):
+                    finish_reason = choice.finish_reason
                 delta = getattr(choice, "delta", None)
                 if delta is None:
                     continue
@@ -247,6 +279,8 @@ class LLMClient:
                     },
                 })
             return {"tool_calls": tool_calls, "content": content}
+        if finish_reason == "length":
+            raise ModelOutputTruncatedError(MODEL_TRUNCATED_MESSAGE)
         return content
 
     @staticmethod

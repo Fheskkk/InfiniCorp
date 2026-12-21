@@ -224,46 +224,60 @@ class BudgetedLLMClient:
         ):
             await self._on_limit()
 
-    async def chat(self, messages, temperature: float = 0.7, max_tokens: int = 2048):
+    @staticmethod
+    def _options(temperature: float, max_tokens: Optional[int]) -> dict:
+        options: dict = {"temperature": temperature}
+        if max_tokens is not None:
+            options["max_tokens"] = max_tokens
+        return options
+
+    async def chat(
+        self, messages, temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+    ):
         budget = await self._before_request()
         result = await self._inner.chat(
-            messages, temperature=temperature, max_tokens=max_tokens
+            messages, **self._options(temperature, max_tokens)
         )
         await self._after_request(budget)
         return result
 
-    async def chat_stream(self, messages, temperature: float = 0.7, max_tokens: int = 2048):
+    async def chat_stream(
+        self, messages, temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+    ):
         budget = await self._before_request()
         async for chunk in self._inner.chat_stream(
-            messages, temperature=temperature, max_tokens=max_tokens
+            messages, **self._options(temperature, max_tokens)
         ):
             yield chunk
         await self._after_request(budget)
 
     async def chat_with_tools(
-        self, messages, tools, temperature: float = 0.7, max_tokens: int = 2048
+        self, messages, tools, temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
     ):
         budget = await self._before_request()
         result = await self._inner.chat_with_tools(
-            messages, tools, temperature=temperature, max_tokens=max_tokens
+            messages, tools, **self._options(temperature, max_tokens)
         )
         await self._after_request(budget)
         return result
 
     async def chat_with_tools_stream(
-        self, messages, tools, temperature: float = 0.7, max_tokens: int = 2048,
-        on_text_delta=None,
+        self, messages, tools, temperature: float = 0.7,
+        max_tokens: Optional[int] = None, on_text_delta=None,
     ):
         budget = await self._before_request()
+        options = self._options(temperature, max_tokens)
         stream_fn = getattr(self._inner, "chat_with_tools_stream", None)
         if callable(stream_fn):
             result = await stream_fn(
-                messages, tools, temperature=temperature,
-                max_tokens=max_tokens, on_text_delta=on_text_delta,
+                messages, tools, on_text_delta=on_text_delta, **options,
             )
         else:
             result = await self._inner.chat_with_tools(
-                messages, tools, temperature=temperature, max_tokens=max_tokens,
+                messages, tools, **options,
             )
         await self._after_request(budget)
         return result
