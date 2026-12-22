@@ -1,6 +1,6 @@
 """项目资源：用户配置的键值对与备注，注入容器环境供命令和产品使用。
 
-存储按项目隔离；智能体只能读到“键 + 备注”的只读视图，值只作为环境变量注入
+存储按项目隔离；模型只能读到“键 + 备注”的只读视图，值只作为环境变量注入
 命令和产品进程，不进入模型上下文。
 """
 
@@ -106,7 +106,7 @@ async def list_resources(db, project_id: str) -> list[dict]:
 
 
 async def readonly_summary(db, project_id: str) -> list[dict]:
-    """智能体只读视图：只给键和备注，不包含值。"""
+    """模型只读视图：只给键和备注，不包含值。"""
     rows = await db.fetch_all(
         "SELECT env_key, note FROM project_resources "
         "WHERE project_id = ? ORDER BY position ASC, env_key ASC",

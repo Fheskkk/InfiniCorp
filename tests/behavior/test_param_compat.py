@@ -1,4 +1,4 @@
-"""换成不接受 temperature 等参数的模型后智能体照常工作（假上游，不访问真实模型）"""
+"""换成不接受 temperature 等参数的模型后公司照常调用（假上游，不访问真实模型）"""
 import json
 from pathlib import Path
 
@@ -294,7 +294,7 @@ def _host_client(upstream):
 
 
 async def test_host_client_retries_without_rejected_temperature():
-    """ 宿主直连模型（如创造者生成智能体）时，同样会自动去掉被拒的 temperature"""
+    """ 宿主直连模型时，同样会自动去掉被拒的 temperature"""
     upstream = Upstream(rejects_temperature)
     client = _host_client(upstream)
     assert await client.chat([{"role": "user", "content": "你好"}]) == "ok"
@@ -696,8 +696,8 @@ async def test_all_adjustments_of_one_request_are_remembered_together(tmp_path):
     assert final["max_completion_tokens"] == 2048
 
 
-async def test_adjusting_does_not_use_extra_daily_calls(tmp_path):
-    """ 为兼容参数而多发的上游请求不占用每日调用次数：一次调用只计一次"""
+async def test_gateway_does_not_charge_budget_for_parameter_compat_retries(tmp_path):
+    """参数兼容自动重试不重复记账；网关本身不扣每日预算（由项目运行时统一记账）"""
     def rule(payload):
         if "max_tokens" in payload:
             return json_response(400, MAX_TOKENS_BODY)
@@ -709,5 +709,7 @@ async def test_adjusting_does_not_use_extra_daily_calls(tmp_path):
     async with await _gateway(tmp_path, upstream) as gateway:
         assert (await _call(gateway)).status_code == 200
     assert len(upstream.payloads) == 3
-    row = await _OPEN_DBS[-1].fetch_one("SELECT used FROM project_budgets WHERE project_id = 'project-a'")
-    assert row["used"] == 1, f"一次调用只应计一次，实际 {row['used']}"
+    row = await _OPEN_DBS[-1].fetch_one(
+        "SELECT used FROM project_budgets WHERE project_id = 'project-a'"
+    )
+    assert row is None, "网关不重复扣除项目每日预算"

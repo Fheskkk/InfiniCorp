@@ -66,7 +66,7 @@ watch(() => props.projectId, load)
   <div class="resources-panel">
     <p class="res-hint">
       每行一条资源：键（环境变量名）、值、备注。保存后键值会作为环境变量注入容器内命令和产品进程；
-      智能体只能只读看到键和备注，看不到值。
+      模型执行时只能只读看到键和备注，看不到值。
     </p>
 
     <div v-if="error" class="res-error">{{ error }}</div>
@@ -94,7 +94,7 @@ watch(() => props.projectId, load)
         <input
           v-model="row.note"
           class="res-note"
-          placeholder="备注（智能体可见，说明这个变量的用途）"
+          placeholder="备注（模型可见，说明这个变量的用途）"
         />
       </div>
       <div v-if="rows.length === 0" class="res-empty">暂无公司资源</div>

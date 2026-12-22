@@ -92,7 +92,7 @@ const elapsedText = computed(() => formatDuration(elapsedMs.value))
     <!-- 排队 / 进行中：默认展开实时进度 -->
     <div v-if="isActive" class="run-header">
       <span class="run-spinner" aria-hidden="true"></span>
-      <span class="run-title">{{ execution.agent_name || 'Leader' }}</span>
+      <span class="run-title">{{ execution.title || "公司处理" }}</span>
       <span class="run-stage">{{ execution.stage_text || '处理中' }}</span>
       <span class="run-time">已用时 {{ elapsedText }}</span>
       <button type="button" class="toggle-btn" :aria-expanded="expanded" @click="expanded = !expanded">
@@ -114,7 +114,7 @@ const elapsedText = computed(() => formatDuration(elapsedMs.value))
       <span class="run-state-icon" :class="execution.status" aria-hidden="true">
         {{ execution.status === 'failed' ? '✗' : '–' }}
       </span>
-      <span class="run-title">{{ execution.agent_name || 'Leader' }}</span>
+      <span class="run-title">{{ execution.title || "公司处理" }}</span>
       <span class="run-stage">{{ execution.stage_text || (execution.status === 'failed' ? '处理失败' : '已取消') }}</span>
       <span class="run-time">{{ elapsedText }}</span>
       <button type="button" class="toggle-btn" :aria-expanded="expanded" @click="expanded = !expanded">

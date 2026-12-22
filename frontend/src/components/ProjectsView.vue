@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from 'vue'
-import { projectApi, leaderApi } from '../api'
+import { projectApi, runtimeApi } from '../api'
 import { overlayClose } from '../composables/useOverlayClose'
 
 const props = defineProps<{ modelsConfigured?: boolean }>()
@@ -19,14 +19,14 @@ const TEMPLATE_OPTIONS = [
   {
     value: 'asr_transcribe',
     label: 'ASR 转写公司',
-    hint: '上传音频 → 团队转写 → 校对质检 → 交付文稿',
+    hint: '上传音频 → 语音转写 → 校对质检 → 交付文稿',
     defaultName: 'ASR转写',
     descPlaceholder: '用户上传音频，公司完成语音转写与质检，并把转写文稿交付给用户。',
   },
   {
     value: 'custom',
     label: '自定义公司',
-    hint: '自己描述公司业务范围，由 Leader 组织团队完成用户任务',
+    hint: '自己描述公司业务范围，由公司按流程完成用户任务',
     defaultName: '',
     descPlaceholder: '说明公司做什么业务、接收什么输入、交付什么成果',
   },
@@ -56,7 +56,7 @@ function statusLabel(p: any) {
 async function openProject(p: any) {
   if (p.status === 'archived') {
     try {
-      await leaderApi.reopen(p.id)
+      await runtimeApi.reopen(p.id)
       await loadProjects()
       emit('open', p.id)
     } catch (e) { error.value = (e as Error).message }
@@ -73,7 +73,7 @@ async function deleteProject(p: any) {
 
 function startWizard() {
   if (props.modelsConfigured === false) {
-    error.value = '请先前往「智能体模型」添加模型渠道，并至少添加一个模型'
+    error.value = '请先前往「模型配置」添加模型渠道，并至少添加一个模型'
     return
   }
   wizard.value = true
@@ -85,7 +85,7 @@ function startWizard() {
 
 async function createProject() {
   if (props.modelsConfigured === false) {
-    error.value = '请先前往「智能体模型」添加模型渠道，并至少添加一个模型'
+    error.value = '请先前往「模型配置」添加模型渠道，并至少添加一个模型'
     return
   }
   if (!projName.value.trim()) { error.value = '公司名称不能为空'; return }
@@ -108,7 +108,7 @@ onMounted(loadProjects)
     <div class="view-header">
       <div>
         <h2>🏢 公司</h2>
-        <p class="subtitle">新建公司并说明业务范围；用户提交任务或文件，公司组织团队完成并交付成果</p>
+        <p class="subtitle">新建公司并说明业务范围；用户提交任务或文件，公司按流程完成并交付成果</p>
       </div>
       <button class="primary-btn" @click="startWizard">+ 新建公司</button>
     </div>
@@ -124,7 +124,7 @@ onMounted(loadProjects)
         <div class="proj-desc">{{ p.description || '暂无描述' }}</div>
         <div class="proj-foot">
           <span class="proj-hint">
-            {{ p.status === 'archived' ? '点击重新开启' : p.status === 'completed' ? '点击继续与 Leader 对话' : '点击进入公司与 Leader 对话' }}
+            {{ p.status === 'archived' ? '点击重新开启' : '点击进入公司对话' }}
           </span>
           <button class="mini-del" @click.stop="deleteProject(p)">删除</button>
         </div>
@@ -135,7 +135,7 @@ onMounted(loadProjects)
     <div v-if="wizard" class="modal-overlay" v-bind="wizardOverlay">
       <div class="modal wizard">
         <h3>新建公司</h3>
-        <p class="subtitle">选择公司类型并填写业务说明，创建后直接进入公司与 Leader 对话</p>
+        <p class="subtitle">选择公司类型并填写业务说明，创建后直接进入公司对话</p>
         <div v-if="error" class="error-banner">{{ error }}</div>
         <div class="form-group">
           <label>公司类型</label>
@@ -153,7 +153,7 @@ onMounted(loadProjects)
         <div class="modal-actions">
           <button class="ghost-btn" @click="wizard = false">取消</button>
           <button class="primary-btn" @click="createProject" :disabled="busy">
-            {{ busy ? '创建中...' : '创建并进入 Leader 对话' }}
+            {{ busy ? '创建中...' : '创建并进入公司' }}
           </button>
         </div>
       </div>

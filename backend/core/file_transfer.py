@@ -36,7 +36,7 @@ def clean_display_name(raw: str) -> str:
 
 
 def unique_upload_path(workspace: Path, display_name: str) -> Path:
-    """为上传文件生成不冲突的落盘路径（保留原文件名便于 Agent 识别）。"""
+    """为上传文件生成不冲突的落盘路径（保留原文件名便于模型识别）。"""
     uploads = Path(workspace) / UPLOAD_DIRNAME
     uploads.mkdir(parents=True, exist_ok=True)
     safe = clean_display_name(display_name)
@@ -118,7 +118,7 @@ def normalize_attachments(
     """校验并规范化对话附件列表。
 
     用户消息的附件（user_upload_only=True）必须位于工作区 uploads/ 目录；
-    智能体回传的附件可以是工作区内任意现存文件。
+    模型回传的附件可以是工作区内任意现存文件。
     """
     result: list[dict] = []
     for item in attachments or []:

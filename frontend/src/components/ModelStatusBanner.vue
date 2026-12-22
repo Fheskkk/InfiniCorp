@@ -23,7 +23,7 @@ function clock(iso: string | null | undefined): string {
         <span v-if="status.channel || status.model">渠道「{{ status.channel }}」· 模型 {{ status.model }}</span>
         <span v-if="status.last_error_at"> · 最近一次失败 {{ clock(status.last_error_at) }}</span>
         <span v-if="status.severity === 'error'">
-          · 智能体暂时无法工作；恢复后 Leader 会在下一次心跳（最长 10 分钟）或收到你的消息时继续。
+          · 模型暂时无法工作；恢复后公司会在下一次心跳（最长 10 分钟）或收到你的消息时继续。
         </span>
       </div>
       <div v-if="status.detail" class="msb-detail" :title="status.detail">详情：{{ status.detail }}</div>
@@ -31,7 +31,7 @@ function clock(iso: string | null | undefined): string {
       <div v-else-if="modelStatusState.lastCheckedAt" class="msb-note">{{ modelStatusState.lastCheckedAt }} 已重新检测，仍不可用</div>
     </div>
     <div class="msb-actions">
-      <button @click="emit('open-config')">前往智能体模型</button>
+      <button @click="emit('open-config')">前往模型配置</button>
       <button :disabled="modelStatusState.checking" @click="checkModelStatus()">
         {{ modelStatusState.checking ? '检测中…' : '重新检测' }}
       </button>

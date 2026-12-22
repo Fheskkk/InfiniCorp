@@ -267,7 +267,7 @@ def resolve_model(config: ModelConfig, model_ref: Optional[str]) -> ResolvedMode
     """把请求中的模型引用（模型 id 或 default 占位）解析为渠道与上游模型。"""
     if not any(model for channel in config.channels for model in channel.models):
         raise ModelConfigError(
-            "尚未配置模型：请先在「智能体模型」中添加渠道，并至少添加一个模型"
+            "尚未配置模型：请先在「模型配置」中添加渠道，并至少添加一个模型"
         )
     if model_ref is not None and not isinstance(model_ref, str):
         raise ModelConfigError("模型标识必须是字符串")
@@ -276,7 +276,7 @@ def resolve_model(config: ModelConfig, model_ref: Optional[str]) -> ResolvedMode
         ref = (config.default_model or "").strip()
         if not ref:
             raise ModelConfigError(
-                "尚未设置默认模型：请在「智能体模型」中选择默认模型"
+                "尚未设置默认模型：请在「模型配置」中选择默认模型"
             )
     matches = [
         ResolvedModel(channel, model)
@@ -286,7 +286,7 @@ def resolve_model(config: ModelConfig, model_ref: Optional[str]) -> ResolvedMode
     ]
     if matches:
         return matches[0]
-    raise ModelConfigError(f"模型未配置：{ref}，请先在「智能体模型」中添加或选择模型")
+    raise ModelConfigError(f"模型未配置：{ref}，请先在「模型配置」中添加或选择模型")
 
 
 @dataclass(frozen=True)

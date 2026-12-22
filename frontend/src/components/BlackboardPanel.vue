@@ -8,9 +8,11 @@ const props = defineProps<{
   projectId: string
 }>()
 
-// 六个 block 的固定顺序与标题/图标（与后端 BLOCKS 一致，作为兜底）
+// 八个 block 的固定顺序与标题/图标（与后端 BLOCKS 一致，作为兜底）
 const BLOCK_ORDER = [
+  { id: 'prompts', title: '提示词', icon: '📝' },
   { id: 'tasks', title: '任务', icon: '📌' },
+  { id: 'outputs', title: '模型输出', icon: '💬' },
   { id: 'facts', title: '结论', icon: '🧠' },
   { id: 'artifacts', title: '产物', icon: '📦' },
   { id: 'failures', title: '失败', icon: '⚠️' },
@@ -83,8 +85,9 @@ function shortSource(src: string) {
   if (!src) return '—'
   if (src === 'user') return '用户'
   if (src === 'system') return '系统'
-  // 身份证号等长标识做截断展示
-  return src.length > 8 ? src.slice(0, 6) + '…' : src
+  if (src === 'program') return '程序'
+  if (src === 'model') return '模型'
+  return src
 }
 </script>
 
@@ -97,7 +100,7 @@ function shortSource(src: string) {
       <span class="bb-subtitle">{{ totalEntries }} 条</span>
     </div>
 
-    <!-- 条目流：6 个 block 分组 -->
+    <!-- 条目流：8 个 block 分组 -->
     <div class="bb-body">
       <div v-for="g in groups" :key="g.id" class="bb-group">
         <div class="group-head">

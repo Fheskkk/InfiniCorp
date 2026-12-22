@@ -7,26 +7,24 @@ import {
   summarizeMessageFailures,
   type MessageFailureSummary,
 } from '../composables/messageFailures'
-import LeaderRunCard from './LeaderRunCard.vue'
+import RunCard from './RunCard.vue'
 import LiveActivityStrip from './LiveActivityStrip.vue'
 import MessageFailurePanel from './MessageFailurePanel.vue'
 
 const props = withDefaults(defineProps<{
   messages: any[]
   connected: boolean
-  chatMode: 'group' | 'direct'
-  activeAgent: string
-  agents: any[]
+  title?: string
   projectId: string
   executions: Record<string, ExecutionSnapshot>
   retrying?: string[]
 }>(), {
+  title: '公司',
   retrying: () => [],
 })
 
 const emit = defineEmits<{
   send: [content: string, attachments: any[]]
-  directSend: [agentId: string, content: string, attachments: any[]]
   retry: [executionId: string]
   resend: [msg: any]
 }>()
@@ -42,23 +40,7 @@ const uploading = ref(false)
 const uploadError = ref('')
 let dragDepth = 0
 
-const agentColors: Record<string, string> = {
-  product_manager: '#d2a8ff',
-  planner: '#7ee787',
-  architect: '#79c0ff',
-  designer: '#ffa657',
-  developer: '#a5d6ff',
-  reviewer: '#ffa198',
-}
-
-const currentTitle = computed(() => {
-  if (props.chatMode === 'group') {
-    const leader = props.agents[0]
-    return leader ? `${leader.avatar || '🧑‍💼'} ${leader.name}` : '项目 Leader'
-  }
-  const agent = props.agents.find(a => a.id === props.activeAgent)
-  return agent ? `${agent.avatar} ${agent.name}` : '对话'
-})
+const currentTitle = computed(() => props.title || '公司')
 
 function scrollToBottom() {
   nextTick(() => {
@@ -141,11 +123,7 @@ function handleSend() {
   const content = inputText.value.trim()
   if (!content || !props.connected) return
 
-  if (props.chatMode === 'direct') {
-    emit('directSend', props.activeAgent, content, [])
-  } else {
-    emit('send', content, [])
-  }
+  emit('send', content, [])
   inputText.value = ''
 }
 
@@ -173,11 +151,7 @@ async function uploadFiles(files: FileList | File[]) {
   }
   if (accepted.length) {
     const caption = inputText.value.trim()
-    if (props.chatMode === 'direct') {
-      emit('directSend', props.activeAgent, caption, accepted)
-    } else {
-      emit('send', caption, accepted)
-    }
+    emit('send', caption, accepted)
     inputText.value = ''
   }
 }
@@ -239,10 +213,6 @@ function formatTime(ts: string) {
   return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
 }
 
-function getColor(agentId: string) {
-  return agentColors[agentId] || '#58a6ff'
-}
-
 function renderMarkdown(text: string) {
   // 简单的 markdown 渲染
   let html = text
@@ -287,7 +257,7 @@ function renderMarkdown(text: string) {
     <div class="chat-header">
       <div class="header-left">
         <span class="header-title">{{ currentTitle }}</span>
-        <span v-if="chatMode === 'group'" class="header-badge">Leader</span>
+        <span class="header-badge">公司</span>
       </div>
       <div class="header-right">
         <span class="connection-status" :class="{ online: connected }">
@@ -304,13 +274,8 @@ function renderMarkdown(text: string) {
     <div class="messages" ref="messagesContainer">
       <div v-if="messages.length === 0" class="empty-state">
         <div class="empty-icon">💬</div>
-        <div class="empty-title">{{ chatMode === 'group' ? '与 Leader 对话' : '开始对话' }}</div>
-        <div class="empty-desc">
-          {{ chatMode === 'group'
-            ? '上传音频等文件或说明工作需求，Leader 会组织公司团队处理并交付结果'
-            : `与${currentTitle}直接沟通`
-          }}
-        </div>
+        <div class="empty-title">向公司提交工作</div>
+        <div class="empty-desc">上传音频等文件或说明工作需求，公司会按流程处理并交付结果</div>
       </div>
 
       <template v-for="(msg, idx) in messages" :key="msg.id">
@@ -361,7 +326,7 @@ function renderMarkdown(text: string) {
             </div>
           </div>
           <div v-if="executionsForMessage(msg.id).length" class="run-cards">
-            <LeaderRunCard
+            <RunCard
               v-for="exec in executionsForMessage(msg.id)"
               :key="exec.execution_id"
               :execution="exec"
@@ -374,18 +339,15 @@ function renderMarkdown(text: string) {
           />
         </template>
 
-        <!-- 智能体消息 -->
-        <div v-else class="message agent-msg">
-          <div class="msg-avatar" :style="{ background: getColor(msg.agent_id) + '20', color: getColor(msg.agent_id) }">
-            {{ msg.avatar || '👤' }}
-          </div>
+        <!-- 公司回复 -->
+        <div v-else class="message company-msg">
+          <div class="msg-avatar company-avatar">🏢</div>
           <div class="msg-body">
             <div class="msg-meta">
-              <span class="msg-sender" :style="{ color: getColor(msg.agent_id) }">{{ msg.agent_name || msg.agent_id }}</span>
-              <span v-if="msg.chat_type === 'group'" class="msg-badge">群聊</span>
+              <span class="msg-sender">{{ currentTitle }}</span>
               <span class="msg-time">{{ formatTime(msg.timestamp) }}</span>
             </div>
-            <div class="msg-bubble agent-bubble">
+            <div class="msg-bubble company-bubble">
               <div v-if="msg.content" class="msg-text" v-html="renderMarkdown(msg.content)"></div>
               <div v-if="msg.attachments?.length" class="msg-files">
                 <a
@@ -422,7 +384,7 @@ function renderMarkdown(text: string) {
         <input ref="fileInput" type="file" multiple class="file-input" @change="onFilePick" />
         <textarea
           v-model="inputText"
-          :placeholder="chatMode === 'group' ? '上传音频等文件，或说明工作需求...' : `对${currentTitle}说...`"
+          placeholder="上传音频等文件，或说明工作需求..."
           rows="1"
           @keydown="handleKeydown"
           @compositionstart="isComposing = true"
@@ -563,7 +525,7 @@ function renderMarkdown(text: string) {
   align-self: flex-end;
 }
 
-.agent-msg {
+.company-msg {
   align-self: flex-start;
 }
 
@@ -630,7 +592,12 @@ function renderMarkdown(text: string) {
   border-bottom-right-radius: var(--radius-sm);
 }
 
-.agent-bubble {
+.company-avatar {
+  background: #1f6feb33;
+  color: var(--accent-blue);
+}
+
+.company-bubble {
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);
   border-bottom-left-radius: var(--radius-sm);

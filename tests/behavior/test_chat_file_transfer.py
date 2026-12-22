@@ -1,5 +1,4 @@
-"""项目对话文件上传、Agent 读取与 Leader 回传"""
-import json
+"""项目对话文件上传、模型读取与公司文件回传"""
 from pathlib import Path
 from urllib.parse import quote
 
@@ -97,8 +96,8 @@ async def test_container_project_upload_uses_project_service(
         for project_id in list(manager._services):
             await manager._stop_transport(project_id)
 
-async def test_user_message_with_attachment_reaches_leader(client, make_project):
-    """带附件的用户消息落库、随历史返回，Leader 上下文拿到文件路径"""
+async def test_user_message_with_attachment_reaches_company(client, make_project):
+    """带附件的用户消息落库、随历史返回，模型上下文拿到文件路径"""
     pid = await make_project("附件消息项目")
     meta = (await _upload(client, pid, "会议记录.txt", b"hello")).json()["file"]
 
@@ -110,11 +109,10 @@ async def test_user_message_with_attachment_reaches_leader(client, make_project)
     assert user["attachments"][0]["name"] == "会议记录.txt"
     assert user["attachments"][0]["path"] == meta["path"]
 
-    assistant = [
-        m for m in history if m["role"] == "assistant" and m["agent_id"]
-    ][-1]
+    assistant = [m for m in history if m["role"] == "assistant"][-1]
     assert meta["path"] in assistant["content"]
     assert "会议记录.txt" in assistant["content"]
+    assert "agent_id" not in user
 
 async def test_user_attachment_must_come_from_uploads(client, make_project):
     """用户附件只能引用 uploads/ 中的现存文件，越界与缺失都拒绝"""
@@ -143,25 +141,23 @@ async def test_user_attachment_must_come_from_uploads(client, make_project):
     assert not any(m["role"] == "user" for m in history), "被拒绝的消息不产生聊天记录"
     assert runtime.started
 
-async def test_leader_sends_file_to_user(client, make_project):
-    """Leader 的 send_file 产生带附件的聊天消息，越界路径返回错误"""
-    pid = await make_project("Leader 回传项目")
+async def test_company_sends_file_to_user(client, make_project):
+    """send_file 产生带附件的聊天消息，越界路径返回错误"""
+    pid = await make_project("公司回传项目")
     meta = (await _upload(client, pid, "报告.md", b"# report")).json()["file"]
     runtime = controller.runtimes[pid]
 
-    result, _ = await runtime.leader.handle_leader_tool(
-        "send_file", {"path": meta["path"], "note": "报告给你"},
-    )
-    data = json.loads(result)
-    assert data.get("success"), data
+    result = await runtime.send_file_to_user(meta["path"], "报告给你")
+    assert result.get("success"), result
 
     history = (await client.get(f"/projects/{pid}/chat/history")).json()["messages"]
     sent = history[-1]
     assert sent["role"] == "assistant"
     assert sent["content"] == "报告给你"
     assert sent["attachments"][0]["name"] == "报告.md"
+    assert "agent_id" not in sent
 
-    denied = await runtime.send_file_to_user(runtime.leader, "../project.db", "")
+    denied = await runtime.send_file_to_user("../project.db", "")
     assert denied["success"] is False
 
 async def test_download_streams_file_and_blocks_traversal(client, make_project):

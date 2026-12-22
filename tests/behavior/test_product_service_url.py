@@ -200,10 +200,10 @@ async def test_fixed_url_proxy_only_serves_product(client, db, data_root):
     pid = "product-proxy"
     port = _free_port()
     store = ProjectStore(pid, data_root=data_root)
-    await store.initialize(name="固定产品", leader_id_card="123456789012345678")
+    await store.initialize(name="固定产品")
     await store.close()
     pm = ProjectManager(db)
-    await pm.create_containerized_project(pid, "固定产品", "", "123456789012345678")
+    await pm.create_containerized_project(pid, "固定产品", "")
     manager = ProjectServiceManager(data_root=data_root, use_docker=False)
     previous = controller.project_services
     controller.project_services = manager
@@ -241,11 +241,11 @@ async def test_fixed_url_proxy_only_serves_product(client, db, data_root):
 
 @pytest.mark.asyncio
 async def test_pause_does_not_stop_running_product(tmp_path):
-    """ 暂停与继续只影响 Agent 执行，已上线产品地址、进程和版本保持不变。"""
+    """ 暂停与继续只影响模型执行，已上线产品地址、进程和版本保持不变。"""
     from blackboard_helpers import running_project
 
     port = _free_port()
-    async with running_project(tmp_path, with_member=False) as service:
+    async with running_project(tmp_path) as service:
         service.runtime.product.port = port
         service.runtime.product.workspace_dir.joinpath("index.html").write_text(
             "<h1>暂停期间仍可访问</h1>", encoding="utf-8",

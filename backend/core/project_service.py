@@ -11,13 +11,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from backend.core.activity_log import ActivityLog
-from backend.core.knowledge_store import KnowledgeStore
-from backend.core.position_manager import PositionManager
 from backend.core.project_manager import ProjectManager
 from backend.core.project_runtime import ProjectRuntime
 from backend.core.project_store import ProjectStore
-from backend.core.task_manager import TaskManager
-from backend.models.agent_profile import AgentProfile
 
 
 class ChatCommand(BaseModel):
@@ -27,7 +23,7 @@ class ChatCommand(BaseModel):
     client_message_id: Optional[str] = None
 
 
-class RoundCommand(BaseModel):
+class TriggerCommand(BaseModel):
     trigger: str
     prompt: str = ""
 
@@ -42,33 +38,8 @@ class ProductCommand(BaseModel):
     health_path: str = "/"
 
 
-class PositionCommand(BaseModel):
-    title: str
-    responsibility: str = ""
-
-
-class RenamePositionCommand(BaseModel):
-    title: str
-
-
 class ResourcesCommand(BaseModel):
     resources: list[dict] = []
-
-
-class AssignCommand(BaseModel):
-    id_card: Optional[str] = None
-    agent_profile: Optional[dict] = None
-
-
-class ReplaceCommand(BaseModel):
-    id_card: str
-    agent_profile: Optional[dict] = None
-
-
-class RefluxRecord(BaseModel):
-    source_id_card: str
-    created_id_card: str
-    position_id: str
 
 
 class ProjectService:
@@ -104,31 +75,21 @@ class ProjectService:
             if project is None:
                 await self.store.close()
                 raise RuntimeError("项目存储尚未初始化")
-            await TaskManager(self.store.db, self.project_id).cancel_running_attempts(
-                "容器中断，执行尝试被取消"
-            )
-            positions = PositionManager(self.store.db)
-            assigned = await positions.get_assigned_agents(self.project_id)
             self.runtime = ProjectRuntime(
                 self.project_id,
                 self.project_manager,
-                KnowledgeStore(self.store.db),
                 broadcast=self._broadcast,
                 execution_mode="container",
                 workspace_path=self.store.workspace_dir,
-                memory_path=self.store.memory_dir,
             )
             try:
-                await self.runtime.start(assigned, service_resume=True)
+                await self.runtime.start(service_resume=True)
                 if project.get("status") in ("active", "completed"):
                     await self.project_manager.update_project_started(self.project_id, True)
                 self._started = True
                 self.store.append_runtime_log("项目运行时服务已启动")
                 if auto_recover and await self._should_auto_recover():
-                    from backend.core.company_templates import RECOVERY_PROMPT
-                    asyncio.create_task(self.trigger_round(
-                        "recovery", RECOVERY_PROMPT,
-                    ))
+                    asyncio.create_task(self.trigger_program("recovery", ""))
             except Exception:
                 await self.runtime.stop()
                 await self.store.close()
@@ -136,12 +97,12 @@ class ProjectService:
                 raise
 
     async def _should_auto_recover(self) -> bool:
-        """working 且此前跑过轮次的项目才自动续跑；新项目首建不触发。"""
+        """working 且此前跑过协调步骤的公司才自动续跑；新公司首建不触发。"""
         project = await self.store.get_project()
         if (
             project is None
             or project.get("status") != "active"
-            or project.get("leader_status") != "working"
+            or project.get("run_state") != "working"
         ):
             return False
         row = await self.store.db.fetch_one(
@@ -175,7 +136,7 @@ class ProjectService:
         attachments: Optional[list] = None,
         client_message_id: Optional[str] = None,
     ) -> dict:
-        return await self._require_runtime().leader_chat(
+        return await self._require_runtime().handle_user_message(
             content, chat_type, attachments=attachments,
             client_message_id=client_message_id,
         )
@@ -205,15 +166,14 @@ class ProjectService:
             raise FileNotFoundError(rel)
         return path
 
-    async def trigger_round(self, trigger: str, prompt: str = "") -> dict:
-        return await self._require_runtime().trigger_leader_round(trigger, prompt)
+    async def trigger_program(self, trigger: str, prompt: str = "") -> dict:
+        return await self._require_runtime().trigger_program(trigger, prompt)
 
     async def get_state(self) -> dict:
         runtime = self._require_runtime()
         return {
             "started": runtime.started,
             "mode": runtime.mode,
-            "agents": runtime.get_agents_info(),
             "blackboard": await runtime.get_blackboard_view(),
             "chat_history": await runtime.chat_history_for_init(),
         }
@@ -222,7 +182,7 @@ class ProjectService:
         runtime = self._require_runtime()
         project = await self.store.get_project()
         return {
-            "leader_state": (project or {}).get("leader_status") or "working",
+            "run_state": (project or {}).get("run_state") or "working",
             "executions": await runtime.active_execution_snapshots(),
         }
 
@@ -243,60 +203,43 @@ class ProjectService:
         return await runtime.product.action(command.action, command.model_dump())
 
     async def get_resources(self) -> dict:
-        """读取用户填写的项目资源（完整键值对与备注）。"""
         from backend.core.project_resources import list_resources
 
         return {"resources": await list_resources(self.store.db, self.project_id)}
 
     async def save_resources(self, rows) -> dict:
-        """整表保存项目资源；校验失败抛 ResourceValidationError。"""
         from backend.core.project_resources import replace_resources
 
         return {"resources": await replace_resources(self.store.db, self.project_id, rows)}
 
-    async def get_leader_info(self) -> dict:
+    async def get_runtime_info(self) -> dict:
         runtime = self._require_runtime()
-        project = await self.store.get_project()
-        leader = None
-        if project.get("leader_id_card"):
-            profile = await self.store.get_agent_snapshot(project["leader_id_card"])
-            if profile:
-                leader = {"id_card": profile.id_card, "name": profile.name}
         await runtime._rollover_budget_if_new_day()
         project = await self.store.get_project()
         return {
-            "leader": leader,
-            "state": project.get("leader_status") or "working",
+            "state": project.get("run_state") or "working",
             "budget": await runtime.budget.get(),
         }
 
     async def get_tasks(self) -> dict:
         runtime = self._require_runtime()
-        if runtime.execution_engine is not None:
-            return {"tasks": await runtime.execution_engine.blackboard_tasks.list()}
-        return {"tasks": await runtime.task_manager.list()}
+        return {"tasks": await runtime.program.tasks.list()}
 
     async def get_execution(self, execution_id: str) -> dict:
         runtime = self._require_runtime()
-        if runtime.execution_engine is None:
+        if runtime.program is None:
             return {"error": "统一执行未启用", "status_code": 404}
-        execution = await runtime.execution_engine.get_execution(execution_id)
+        execution = await runtime.program.get_execution(execution_id)
         if execution is None:
             return {"error": "执行不存在", "status_code": 404}
         return {"execution": execution}
 
     async def get_task_detail(self, task_id: str) -> dict:
         runtime = self._require_runtime()
-        if runtime.execution_engine is not None:
-            detail = await runtime.execution_engine.blackboard_tasks.detail(task_id)
-            if detail is None:
-                return {"error": "任务不存在", "status_code": 404}
-            return detail
-        manager = runtime.task_manager
-        task = await manager.get(task_id)
-        if task is None:
+        detail = await runtime.program.tasks.detail(task_id)
+        if detail is None:
             return {"error": "任务不存在", "status_code": 404}
-        return {"task": task, "attempts": await manager.list_attempts(task_id)}
+        return detail
 
     async def get_activity(self, **filters) -> dict:
         return await ActivityLog(self.store.db).query(self.project_id, **filters)
@@ -308,121 +251,6 @@ class ProjectService:
 
     async def get_deliveries(self) -> dict:
         return await self._require_runtime().get_deliveries()
-
-    def _positions(self) -> PositionManager:
-        return PositionManager(self.store.db)
-
-    async def list_team(self) -> dict:
-        manager = self._positions()
-        return {
-            "positions": await manager.list_positions(self.project_id),
-            "team_ready": await manager.is_team_ready(self.project_id),
-        }
-
-    async def create_position(self, title: str, responsibility: str, actor: str = "user"):
-        return await self._positions().create_position(
-            self.project_id, title, responsibility, actor=actor,
-        )
-
-    async def rename_position(self, position_id: str, title: str) -> bool:
-        return await self._positions().rename_position(position_id, title)
-
-    async def is_leader_position(self, position_id: str) -> bool:
-        return await self._positions().is_leader_position(position_id)
-
-    async def delete_position(self, position_id: str, actor: str = "user") -> dict:
-        result = await self._positions().delete_position(
-            self.project_id, position_id, actor=actor,
-        )
-        if result.get("success"):
-            await self._require_runtime().sync_members_from_positions()
-        return result
-
-    async def _save_profile(self, agent_profile: Optional[dict]):
-        if agent_profile:
-            await self.store.save_agent_snapshot(AgentProfile(**agent_profile))
-
-    async def assign_agent(
-        self, position_id: str, id_card: Optional[str],
-        agent_profile: Optional[dict] = None,
-    ) -> dict:
-        await self._save_profile(agent_profile)
-        result = await self._positions().assign_agent(position_id, id_card)
-        if result.get("success"):
-            await self._require_runtime().sync_members_from_positions()
-        return result
-
-    async def fire_member(self, position_id: str, actor: str = "user") -> dict:
-        result = await self._positions().fire_member(
-            self.project_id, position_id, actor=actor,
-        )
-        if result.get("success"):
-            await self._require_runtime().sync_members_from_positions()
-        return result
-
-    async def replace_member(
-        self, position_id: str, id_card: str,
-        agent_profile: Optional[dict] = None,
-        actor: str = "user",
-    ) -> dict:
-        await self._save_profile(agent_profile)
-        result = await self._positions().replace_member(
-            self.project_id, position_id, id_card, actor=actor,
-        )
-        if result.get("success"):
-            await self._require_runtime().sync_members_from_positions()
-        return result
-
-    async def confirm_team(self) -> dict:
-        assigned = await self._positions().get_assigned_agents(self.project_id)
-        return {
-            "success": True,
-            "team": assigned,
-            "team_size": len(assigned),
-            "team_ready": bool(assigned),
-        }
-
-    async def export_member(self, id_card: str) -> dict:
-        position = await self.store.db.fetch_one(
-            "SELECT id, is_leader FROM project_positions "
-            "WHERE project_id = ? AND assigned_agent_card = ? LIMIT 1",
-            (self.project_id, id_card),
-        )
-        if position is None:
-            return {"error": "智能体不存在", "status_code": 404}
-        if position["is_leader"]:
-            return {"error": "Leader 已在人才库中", "status_code": 400}
-        profile = await self.store.get_agent_snapshot(id_card)
-        if profile is None:
-            return {"error": "智能体不存在", "status_code": 404}
-        skills = await self.store.db.fetch_all(
-            "SELECT * FROM skills WHERE agent_id = ? AND project_id = ?",
-            (id_card, self.project_id),
-        )
-        memories = await self.store.db.fetch_all(
-            "SELECT * FROM memories WHERE agent_id = ? AND project_id = ?",
-            (id_card, self.project_id),
-        )
-        return {
-            "profile": profile.model_dump(mode="json"),
-            "position_id": position["id"],
-            "skills": skills,
-            "memories": memories,
-        }
-
-    async def record_reflux(
-        self, source_id_card: str, created_id_card: str, position_id: str,
-    ) -> None:
-        await ActivityLog(self.store.db).append(
-            self.project_id, "reflux",
-            action="用户回流", result="success", actor="user",
-            agent_id=source_id_card, position_id=position_id,
-            detail={
-                "source_id_card": source_id_card,
-                "created_id_card": created_id_card,
-                "position_id": position_id,
-            },
-        )
 
     async def pause(self) -> dict:
         return await self._require_runtime().pause()
@@ -436,31 +264,23 @@ class ProjectService:
         project = await self.store.get_project()
         if (
             project.get("status") == "active"
-            and project.get("leader_status") == "budget_exhausted"
+            and project.get("run_state") == "budget_exhausted"
         ):
-            await runtime.set_leader_status("working")
+            await runtime.set_run_state("working")
             runtime._last_activity_at = datetime.now()
-            if runtime.execution_engine is not None:
-                await runtime.execution_engine._pump()
-            if runtime._pending_triggers:
-                try:
-                    asyncio.create_task(runtime.request_round(
-                        "resume", runtime._pending_prompt,
-                    ))
-                except RuntimeError:
-                    pass
+            if runtime.program is not None:
+                await runtime.program._pump()
         return {"budget": budget}
 
     async def stop_terminal(self):
         runtime = self._require_runtime()
-        project = await self.store.get_project()
         if runtime.product is not None:
             await runtime.product.action("stop")
         await ActivityLog(self.store.db).append(
             self.project_id, "stopped", action="停止项目", result="success",
-            agent_id=project.get("leader_id_card"), detail={},
+            actor="program", detail={},
         )
-        await runtime.set_leader_status("stopped")
+        await runtime.set_run_state("stopped")
         await self.store.db.execute(
             "UPDATE projects SET status = 'archived', started = 0 WHERE id = ?",
             (self.project_id,),
@@ -475,20 +295,15 @@ class ProjectService:
             (self.project_id,),
         )
         await self.store.db.commit()
-        await runtime.set_leader_status("working")
+        await runtime.set_run_state("working")
         await ActivityLog(self.store.db).append(
-            self.project_id, "project_reopened", action="重新开启项目", result="success",
+            self.project_id, "project_reopened", action="重新开启项目",
+            result="success", actor="system",
         )
-        # 与暂停后的“继续”一致：立即返回，Leader 推进轮次在项目内后台执行，
-        # 不把宿主的生命周期命令卡在一整轮模型调用上。
         try:
-            asyncio.create_task(self.trigger_round(
-                "reopen", "项目已被重新开启。请说明当前进展、下一步计划与需要决定的事项。",
-            ))
+            asyncio.create_task(self.trigger_program("reopen", ""))
         except RuntimeError:
-            await self.trigger_round(
-                "reopen", "项目已被重新开启。请说明当前进展、下一步计划与需要决定的事项。",
-            )
+            await self.trigger_program("reopen", "")
         return {"success": True, "project": await self.store.get_project()}
 
     def subscribe(self) -> asyncio.Queue:
@@ -531,16 +346,12 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
             "project_id": service.project_id,
             "status": "running",
             "mode": runtime.mode,
-            "leader_status": project["leader_status"],
+            "run_state": project["run_state"],
         }
 
     @app.get("/internal/project")
     async def project():
         return {"project": await service.store.get_project()}
-
-    @app.get("/internal/agents")
-    async def agents():
-        return {"agents": service._require_runtime().get_agents_info()}
 
     @app.post("/internal/chat")
     async def chat(command: ChatCommand):
@@ -556,9 +367,9 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="文件不存在")
 
-    @app.post("/internal/round")
-    async def round_command(command: RoundCommand):
-        return await service.trigger_round(command.trigger, command.prompt)
+    @app.post("/internal/trigger")
+    async def trigger_command(command: TriggerCommand):
+        return await service.trigger_program(command.trigger, command.prompt)
 
     @app.get("/internal/state")
     async def state():
@@ -576,9 +387,9 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
     async def product_action(command: ProductCommand):
         return await service.product_action(command)
 
-    @app.get("/internal/leader")
-    async def leader():
-        return await service.get_leader_info()
+    @app.get("/internal/runtime")
+    async def runtime_info():
+        return await service.get_runtime_info()
 
     @app.get("/internal/resources")
     async def resources():
@@ -596,22 +407,6 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
     @app.get("/internal/chat/history")
     async def history(limit: int = 100):
         return {"messages": service._require_runtime().get_chat_history(limit)}
-
-    @app.post("/internal/chat/direct")
-    async def direct(command: ChatCommand):
-        from backend.core.file_transfer import InvalidFilePath
-
-        runtime = service._require_runtime()
-        try:
-            result = await runtime.leader_chat_direct(
-                runtime.leader_id_card, command.content, command.attachments,
-                client_message_id=command.client_message_id,
-            )
-        except (ValueError, InvalidFilePath) as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except FileNotFoundError:
-            raise HTTPException(status_code=404, detail="文件不存在")
-        return {"result": result}
 
     @app.post("/internal/files")
     async def upload_file(request: Request):
@@ -673,58 +468,6 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
             return {"error": "条目不存在", "status_code": 404}
         return {"entry": entry}
 
-    @app.get("/internal/team")
-    async def team():
-        return await service.list_team()
-
-    @app.post("/internal/team/positions")
-    async def create_position(command: PositionCommand):
-        return await service.create_position(
-            command.title, command.responsibility, actor="user",
-        )
-
-    @app.put("/internal/team/positions/{position_id}")
-    async def rename_position(position_id: str, command: RenamePositionCommand):
-        if await service.is_leader_position(position_id):
-            return {"success": False, "error": "Leader 岗位不能变更"}
-        ok = await service.rename_position(position_id, command.title)
-        return {"success": ok, "error": None if ok else "岗位不存在"}
-
-    @app.delete("/internal/team/positions/{position_id}")
-    async def delete_position(position_id: str):
-        return await service.delete_position(position_id, actor="user")
-
-    @app.post("/internal/team/positions/{position_id}/assign")
-    async def assign_position(position_id: str, command: AssignCommand):
-        return await service.assign_agent(
-            position_id, command.id_card, command.agent_profile,
-        )
-
-    @app.post("/internal/team/positions/{position_id}/fire")
-    async def fire_position(position_id: str):
-        return await service.fire_member(position_id, actor="user")
-
-    @app.post("/internal/team/positions/{position_id}/replace")
-    async def replace_position(position_id: str, command: ReplaceCommand):
-        return await service.replace_member(
-            position_id, command.id_card, command.agent_profile, actor="user",
-        )
-
-    @app.post("/internal/team/confirm")
-    async def confirm_team():
-        return await service.confirm_team()
-
-    @app.get("/internal/reflux/export/{id_card}")
-    async def export_member(id_card: str):
-        return await service.export_member(id_card)
-
-    @app.post("/internal/reflux/record")
-    async def record_reflux(command: RefluxRecord):
-        await service.record_reflux(
-            command.source_id_card, command.created_id_card, command.position_id,
-        )
-        return {"success": True}
-
     @app.get("/internal/tasks")
     async def tasks():
         return await service.get_tasks()
@@ -751,10 +494,9 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
 
     @app.get("/internal/activity")
     async def activity(limit: int = 50, offset: int = 0):
-        result = await ActivityLog(service.store.db).query(
+        return await ActivityLog(service.store.db).query(
             service.project_id, limit=limit, offset=offset,
         )
-        return result
 
     @app.websocket("/internal/events")
     async def events(websocket: WebSocket):

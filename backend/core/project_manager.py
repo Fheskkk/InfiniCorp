@@ -12,7 +12,6 @@ from ..db.database import (
     get_db,
     get_project_dir,
     get_project_sandbox_dir,
-    get_project_memory_dir,
 )
 
 
@@ -46,47 +45,27 @@ class ProjectManager:
         self,
         name: str,
         description: str = "",
-        leader_id_card: Optional[str] = None,
     ) -> dict:
-        """
-        创建项目的基础行与目录（不建岗位、不建运行时）。
-
-        高层编排由 Controller.create_project() 负责：先生成 Leader，再创建本行、
-        Leader 岗位并自动启动。这里保留低层语义，供测试与工具直接建行。
-
-        Args:
-            name: 项目名称
-            description: 项目描述
-            leader_id_card: 项目 Leader 的身份证号（可为空，低层建行时使用）
-
-        Returns:
-            完整项目行（SELECT *）
-        """
-        project_id = str(uuid.uuid4())[:8]  # 使用短 UUID
+        """创建项目的基础行与目录（不建提示词、不建运行时）。"""
+        project_id = str(uuid.uuid4())[:8]
         now = datetime.now().isoformat()
 
-        # 创建项目目录结构
         project_dir = get_project_dir(project_id)
         sandbox_dir = get_project_sandbox_dir(project_id)
-        memory_dir = get_project_memory_dir(project_id)
-
-        for d in [project_dir, sandbox_dir, memory_dir]:
+        for d in (project_dir, sandbox_dir):
             d.mkdir(parents=True, exist_ok=True)
 
-        # 新建项目从 active 开始；started 由 Controller 在运行时起来后置 1
         await self.db.execute(
             """
             INSERT INTO projects
-            (id, name, description, status, started, leader_id_card, leader_status,
-             created_at, updated_at)
-            VALUES (?, ?, ?, 'active', 0, ?, 'working', ?, ?)
+            (id, name, description, status, started, run_state, created_at, updated_at)
+            VALUES (?, ?, ?, 'active', 0, 'working', ?, ?)
             """,
-            (project_id, name, description, leader_id_card, now, now),
+            (project_id, name, description, now, now),
         )
         await self.db.commit()
 
         print(f"[项目管理] 创建项目(active): {name} ({project_id})")
-
         return await self.get_project(project_id)
 
     async def create_containerized_project(
@@ -94,18 +73,17 @@ class ProjectManager:
         project_id: str,
         name: str,
         description: str,
-        leader_id_card: str,
     ) -> dict:
         """登记容器项目：项目数据在项目库，全局行只保留管理所需字段。"""
         now = datetime.now().isoformat()
         await self.db.execute(
             """
             INSERT INTO projects
-            (id, name, description, status, started, leader_id_card, leader_status,
-             runtime_mode, created_at, updated_at)
-            VALUES (?, ?, ?, 'active', 0, ?, 'working', 'container', ?, ?)
+            (id, name, description, status, started, runtime_mode, run_state,
+             created_at, updated_at)
+            VALUES (?, ?, ?, 'active', 0, 'container', 'working', ?, ?)
             """,
-            (project_id, name, description, leader_id_card, now, now),
+            (project_id, name, description, now, now),
         )
         await self.db.commit()
         return await self.get_project(project_id)
@@ -235,11 +213,11 @@ class ProjectManager:
         return project
 
     async def archive_project(self, project_id: str) -> Optional[dict]:
-        """归档项目（同时标记为未启动、Leader 运行状态 stopped）"""
+        """归档项目（同时标记为未启动、运行状态 stopped）"""
         project = await self.update_project_status(project_id, "archived")
         if project:
             project = await self.update_project_started(project_id, False)
-            project = await self.update_leader_status(project_id, "stopped")
+            project = await self.update_run_state(project_id, "stopped")
         return project
 
     async def restore_project(self, project_id: str) -> Optional[dict]:
@@ -262,16 +240,16 @@ class ProjectManager:
 
         return await self.get_project(project_id)
 
-    async def update_leader_status(
+    async def update_run_state(
         self, project_id: str, status: str
     ) -> Optional[dict]:
-        """更新 Leader 运行状态（状态集合的实现入口）"""
+        """更新公司运行状态（working/waiting_user/paused/budget_exhausted/stopped/completed）"""
         project = await self.get_project(project_id)
         if not project:
             return None
 
         await self.db.execute(
-            "UPDATE projects SET leader_status = ?, updated_at = ? WHERE id = ?",
+            "UPDATE projects SET run_state = ?, updated_at = ? WHERE id = ?",
             (status, datetime.now().isoformat(), project_id),
         )
         await self.db.commit()
@@ -299,7 +277,6 @@ class ProjectManager:
         project_id: str,
         role: str,
         content: str,
-        agent_id: Optional[str] = None,
         metadata: Optional[dict] = None,
         conversation_id: Optional[str] = None,
     ) -> str:
@@ -311,13 +288,12 @@ class ProjectManager:
 
         await self.db.execute(
             """
-            INSERT INTO conversations (id, project_id, agent_id, role, content, metadata, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO conversations (id, project_id, role, content, metadata, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 msg_id,
                 project_id,
-                agent_id,
                 role,
                 content,
                 metadata_json,
@@ -345,7 +321,7 @@ class ProjectManager:
     async def save_tool_call(
         self,
         project_id: str,
-        agent_id: str,
+        execution_id: Optional[str],
         tool_name: str,
         input_data: dict,
         output: str,
@@ -359,13 +335,13 @@ class ProjectManager:
 
         await self.db.execute(
             """
-            INSERT INTO tool_calls (id, project_id, agent_id, tool_name, input, output, success, duration_ms, created_at)
+            INSERT INTO tool_calls (id, project_id, execution_id, tool_name, input, output, success, duration_ms, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 call_id,
                 project_id,
-                agent_id,
+                execution_id,
                 tool_name,
                 json.dumps(input_data),
                 output,

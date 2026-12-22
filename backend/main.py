@@ -17,34 +17,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from backend.api.routes import router
-from backend.api.talent_routes import router as talent_router
-from backend.api.team_routes import router as team_router
-from backend.api.leader_routes import router as leader_router
-from backend.api.host_bridge_routes import router as host_bridge_router
+from backend.api.runtime_routes import router as runtime_router
 from backend.api.model_config_routes import router as model_config_router
 from backend.api.model_status_routes import router as model_status_router
 from backend.db.database import init_data_directories, get_db, close_db
 
-app = FastAPI(title="InfiniCorp", description="无限公司 - 多智能体协作系统")
+app = FastAPI(title="InfiniCorp", description="无限公司 - 黑板驱动的公司工作系统")
 
 
 @app.on_event("startup")
 async def startup_event():
     """应用启动时初始化"""
     # 读取每日模型调用上限：非法值按默认 10000 并打印告警
-    from backend.core.leader_budget import configure_from_env
+    from backend.core.model_budget import configure_from_env
     configure_from_env()
-    # 初始化数据目录
     init_data_directories()
-    # 初始化数据库
     await get_db()
-    # 首次启动时向人才库播种初始智能体（人才库为空时才执行）
-    from backend.core.talent_pool import get_talent_pool
-    pool = await get_talent_pool()
-    await pool.seed_templates_if_empty()
-    # 全局创造者：已有创造者时不新增
-    from backend.core.creator import seed_creator_if_missing
-    await seed_creator_if_missing()
     print("[InfiniCorp] 初始化完成")
 
 
@@ -65,10 +53,7 @@ app.add_middleware(
 
 # 注册 API 路由
 app.include_router(router)
-app.include_router(talent_router)
-app.include_router(team_router)
-app.include_router(leader_router)
-app.include_router(host_bridge_router)
+app.include_router(runtime_router)
 app.include_router(model_config_router)
 app.include_router(model_status_router)
 

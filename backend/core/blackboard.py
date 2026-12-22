@@ -13,9 +13,9 @@
   3. Summary / Detail 分层：读接口默认只返回一句话 summary；全文 detail 按
      条目 id 单独读取。
 
-六个 block（分区）：
-  tasks 任务 📌 / facts 结论 🧠 / artifacts 产物 📦 /
-  failures 失败 ⚠️ / claims 认领 🙋 / delivery 交付 ✅
+八个 block（分区）：
+  prompts 提示词 📝 / tasks 任务 📌 / outputs 模型输出 💬 / facts 结论 🧠 /
+  artifacts 产物 📦 / failures 失败 ⚠️ / claims 认领 🙋 / delivery 交付 ✅
 """
 
 import asyncio
@@ -23,9 +23,11 @@ from datetime import datetime
 from typing import Callable, Optional
 
 
-# ─── 六个 block 的中文标题 / 图标元数据（唯一一份常量）──────────
+# ─── 八个 block 的中文标题 / 图标元数据（唯一一份常量）──────────
 BLOCKS: dict[str, dict] = {
+    "prompts":   {"title": "提示词", "icon": "📝"},
     "tasks":     {"title": "任务", "icon": "📌"},
+    "outputs":   {"title": "模型输出", "icon": "💬"},
     "facts":     {"title": "结论", "icon": "🧠"},
     "artifacts": {"title": "产物", "icon": "📦"},
     "failures":  {"title": "失败", "icon": "⚠️"},
@@ -39,9 +41,9 @@ BLOCK_IDS: tuple[str, ...] = tuple(BLOCKS.keys())
 # read() 返回的元数据列（不含 detail —— summary/detail 分层）
 _META_COLUMNS = (
     "id, project_id, block, key, summary, status, superseded_by, source, "
-    "visibility, owner_agent_id, created_at"
+    "visibility, created_at"
 )
-_VISIBILITY_IDS = ("project", "delivery", "agent_private", "platform")
+_VISIBILITY_IDS = ("project", "delivery", "platform")
 
 
 class Blackboard:
@@ -49,7 +51,7 @@ class Blackboard:
     项目级黑板：append-only 条目流。
 
     - per-project 实例化：构造参数 project_id + 数据库管理器（backend.db.database.Database）
-    - 项目内全员对所有 block 可读写（团队由用户精选，隔离边界是项目本身）
+    - 项目内所有步骤对所有 block 可读写（隔离边界是项目本身）
     - 写入串行化（asyncio.Lock），保证"插入新行 + 标记旧行 superseded"这对操作原子完成
     """
 
@@ -75,7 +77,6 @@ class Blackboard:
         source: str = "",
         supersedes: Optional[int] = None,
         visibility: str = "project",
-        owner_agent_id: Optional[str] = None,
     ) -> dict:
         """
         向黑板写入一条新条目（append-only）。
@@ -92,7 +93,7 @@ class Blackboard:
             key: 条目主题键，如 "HEALTH-方案"
             summary: 一句话摘要（组装上下文时只带这个）
             detail: 全文细节（按需读取，默认空）
-            source: 写入者标识（agent 身份证号 / "user" / "system"）
+            source: 写入者标识（"user" / "program" / "model" / "system"）
             supersedes: 若本条是对某旧条目的更新，传旧条目 id，旧条目将被标记 superseded
 
         Returns:
@@ -104,15 +105,8 @@ class Blackboard:
             )
         if visibility not in _VISIBILITY_IDS:
             raise ValueError("非法可见范围")
-        if visibility == "agent_private":
-            if not owner_agent_id:
-                raise ValueError("私有条目必须包含 owner_agent_id")
-            if source not in (owner_agent_id, "system", "platform"):
-                raise ValueError("不能代其他 Agent 写私有条目")
-        elif owner_agent_id is not None:
-            raise ValueError("非私有条目不能包含 owner_agent_id")
-        if visibility == "platform" and source not in ("system", "platform"):
-            raise ValueError("Agent 不能写平台条目")
+        if visibility == "platform" and source not in ("system", "program", "platform"):
+            raise ValueError("只有系统或程序可以写平台条目")
 
         created_at = datetime.now().isoformat()
         async with self._write_lock:
@@ -120,12 +114,12 @@ class Blackboard:
                 """
                 INSERT INTO blackboard_entries
                     (project_id, block, key, summary, detail, status, source,
-                     visibility, owner_agent_id, created_at)
-                VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
+                     visibility, created_at)
+                VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)
                 """,
                 (
                     self.project_id, block, key, summary, detail, source,
-                    visibility, owner_agent_id, created_at,
+                    visibility, created_at,
                 ),
             )
             entry_id = cursor.lastrowid
@@ -149,20 +143,12 @@ class Blackboard:
         return {"entry_id": entry_id, "entry": entry}
 
     @staticmethod
-    def _visibility_filter(
-        viewer_role: str, viewer_agent_id: Optional[str],
-    ) -> tuple[str, tuple]:
-        """平台内部默认可读全部；用户与 Agent 在数据层过滤。"""
+    def _visibility_filter(viewer_role: str) -> tuple[str, tuple]:
+        """平台内部默认可读全部；用户与模型在数据层只看项目与交付条目。"""
         if viewer_role == "platform":
             return "", ()
-        if viewer_role == "user":
+        if viewer_role in ("user", "model"):
             return " AND visibility IN ('project', 'delivery')", ()
-        if viewer_role == "agent" and viewer_agent_id:
-            return (
-                " AND (visibility IN ('project', 'delivery') "
-                "OR (visibility = 'agent_private' AND owner_agent_id = ?))",
-                (viewer_agent_id,),
-            )
         return " AND 1 = 0", ()
 
     # ─── 读取（默认只返回 summary，detail 按需取）─────────────────
@@ -174,7 +160,6 @@ class Blackboard:
         status: Optional[str] = "active",
         limit: int = 50,
         viewer_role: str = "platform",
-        viewer_agent_id: Optional[str] = None,
     ) -> list[dict]:
         """
         按条件查询条目元数据 + summary（铁律三：不含 detail）。
@@ -199,9 +184,7 @@ class Blackboard:
         if status is not None:
             sql += " AND status = ?"
             params.append(status)
-        visibility_sql, visibility_params = self._visibility_filter(
-            viewer_role, viewer_agent_id,
-        )
+        visibility_sql, visibility_params = self._visibility_filter(viewer_role)
         sql += visibility_sql
         params.extend(visibility_params)
         sql += " ORDER BY id DESC LIMIT ?"
@@ -210,25 +193,50 @@ class Blackboard:
 
     async def read_detail(
         self, entry_id: int, viewer_role: str = "platform",
-        viewer_agent_id: Optional[str] = None,
     ) -> Optional[dict]:
         """取单条全文；无权、跨项目与不存在统一返回 None。"""
-        visibility_sql, visibility_params = self._visibility_filter(
-            viewer_role, viewer_agent_id,
-        )
+        visibility_sql, visibility_params = self._visibility_filter(viewer_role)
         return await self.db.fetch_one(
             "SELECT * FROM blackboard_entries WHERE id = ? AND project_id = ?" + visibility_sql,
             (entry_id, self.project_id, *visibility_params),
         )
 
+    async def read_details(
+        self,
+        *,
+        block: Optional[str] = None,
+        key_prefix: Optional[str] = None,
+        limit: int = 500,
+        viewer_role: str = "platform",
+    ) -> list[dict]:
+        """按创建顺序读取生效条目的完整内容（含 detail），供提示词组装重建历史。"""
+        sql = "SELECT * FROM blackboard_entries WHERE project_id = ? AND status = 'active'"
+        params: list = [self.project_id]
+        if block is not None:
+            sql += " AND block = ?"
+            params.append(block)
+        if key_prefix:
+            escaped = (
+                key_prefix.replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            sql += " AND key LIKE ? ESCAPE '\\'"
+            params.append(escaped + "%")
+        visibility_sql, visibility_params = self._visibility_filter(viewer_role)
+        sql += visibility_sql
+        params.extend(visibility_params)
+        sql += " ORDER BY id ASC LIMIT ?"
+        params.append(limit)
+        return await self.db.fetch_all(sql, tuple(params))
+
     # ─── 给 Context Builder 用的稳定摘要文本 ─────────────────────
 
     async def summary_for_context(
         self,
-        blocks: tuple[str, ...] = ("tasks", "facts", "claims", "failures"),
+        blocks: tuple[str, ...] = ("prompts", "tasks", "outputs", "facts", "claims", "failures"),
         limit_per_block: int = 10,
         viewer_role: str = "platform",
-        viewer_agent_id: Optional[str] = None,
     ) -> str:
         """
         生成拼进 LLM 上下文的黑板摘要文本。
@@ -248,9 +256,7 @@ class Blackboard:
             多行字符串（无内容时返回空串）
         """
         lines: list[str] = []
-        visibility_sql, visibility_params = self._visibility_filter(
-            viewer_role, viewer_agent_id,
-        )
+        visibility_sql, visibility_params = self._visibility_filter(viewer_role)
         for block in blocks:
             if block not in BLOCKS:
                 continue
@@ -271,7 +277,7 @@ class Blackboard:
     # ─── 给前端的完整视图 ────────────────────────────────────────
 
     async def read_all_for_ui(
-        self, viewer_role: str = "user", viewer_agent_id: Optional[str] = None,
+        self, viewer_role: str = "user",
     ) -> dict:
         """
         给前端的完整视图：按 block 分组返回所有条目（含 active + superseded）。
@@ -293,9 +299,7 @@ class Blackboard:
                 "icon": meta["icon"],
                 "entries": [],
             }
-        visibility_sql, visibility_params = self._visibility_filter(
-            viewer_role, viewer_agent_id,
-        )
+        visibility_sql, visibility_params = self._visibility_filter(viewer_role)
         rows = await self.db.fetch_all(
             f"SELECT {_META_COLUMNS} FROM blackboard_entries "
             "WHERE project_id = ?" + visibility_sql + " ORDER BY id DESC",

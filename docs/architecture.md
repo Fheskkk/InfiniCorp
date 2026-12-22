@@ -2,225 +2,188 @@
 
 > 本文描述当前实现的结构。运行与排错手册在 [operations.md](operations.md)。
 
-## 一、三层业务结构
+## 一、核心概念
 
-- **人才库 Talent Pool**：智能体的长期档案与成长基线，存在全局 `projects.db`。
-- **岗位 Positions**：项目内的职责槽位。一个岗位同一时刻只有一名任职 Agent；
-  任务归属岗位，岗位空缺时任务等待，不转派给其他岗位。
-- **项目 Project**：一家独立的公司/工作世界。每个项目有专属数据目录、容器、黑板、团队与产品服务。
+- **公司（项目 Project）**：一家独立的业务单元。每个项目有专属数据目录、容器、黑板、工作区、项目资源与产品服务。
+- **黑板 Blackboard**：append-only 条目流，共有 8 个分区：
+  `prompts` 提示词、`tasks` 任务、`outputs` 模型输出、`facts` 结论、`artifacts` 产物、`failures` 失败、`claims` 认领、`delivery` 交付。
+- **提示词片段**：存放在 `prompts` 分区，条目 detail 包含 `{title, slot, order, content, tools, applies_to}`。
+  基础片段（系统规则、协调规则、回复格式、任务交付规则、通用任务规则、各类触发指令）在运行时启动时补齐；
+  公司模板写入公司流程、验收标准与角色/任务提示词；更新片段时插入新版本并把旧版本标记为 superseded。
+- **任务**：存放在 `tasks` 分区，不再归属岗位或任何智能体；任务通过 `prompt_keys` 引用提示词片段。
+- **模型输出**：每次模型调用、工具结果与程序补充指令按顺序写入 `outputs` 分区，是下一轮组装提示词的来源。
+- **LLM 资源**：项目共享的模型调用入口，使用全局模型配置（容器内经模型网关），由项目每日调用预算计数。
+- **黑板程序 BlackboardProgram**：统一调度与最小循环的确定性程序。
 
-项目创建时自动生成一名 Leader 并创建唯一内置「项目 Leader」岗位；其余岗位由 Leader 按需创建。
-创建时可以指定公司模板（`custom` 或 `asr_transcribe`）：
-- `asr_transcribe`（ASR 转写公司）：自动补默认业务描述，创建「转写工程师」「校对质检工程师」岗位并生成专属成员，
-  在工作区写入 `company/PLAYBOOK.md` 与 `tools/asr_transcribe.py`，同时写入 `company:profile` 黑板事实。
-- `custom`（自定义公司）：只写入通用公司资料，不额外创建岗位。
+系统不包含预置角色、智能体档案、岗位、人才库或个人技能记忆；提示词按规则从黑板现场拼接。
 
-数据库初始化即当前完整结构，不保留旧数据迁移或旧格式兼容逻辑；项目库不写入结构版本标记。
+## 二、提示词组装规则
 
-用户向公司提交任务或上传文件，公司按业务范围组织团队完成、独立质检并交付成果；成果是文件时通过
-`send_file` 以对话附件交付。公司交付单项工作后保持运行，可继续提交下一项工作。平台不再把用户第一个需求
-自动变成“首个可访问产品”任务；产品服务能力仍保留给业务本身需要网站/服务的公司。
+`PromptAssembler` 在每次调用模型前重新读取黑板：
 
-## 二、运行拓扑
+1. **稳定前缀**（第一个 system 消息）：`slot=system` 与 `slot=company` 的提示词片段，加上协调步骤的
+   `slot=coordinator` 片段（协调规则、回复格式），或任务步骤的 `slot=task` 片段加任务 `prompt_keys`
+   指定的片段；按 `order`、`key`、条目 id 固定排序，保证同类执行前缀逐字节一致，便于命中模型服务前缀缓存。
+   `applies_to` 命中的片段也按同一规则拼接。
+2. **动态上下文**（第二个 system 消息）：项目环境（工作区说明、产品运行状态、交付方式）、项目资源的键与备注
+   （不含值）。协调步骤额外包含可用提示词清单、项目目标与用户工作请求（`work_orders`）、最近任务与最近交付；
+   任务步骤不包含会话历史。
+3. **对话与任务消息**：协调步骤带最近 10 条用户/公司聊天以及关键词命中的更早消息（去掉当前消息本身），
+   当前用户消息或触发指令来自黑板 `prompt:trigger:<trigger>`；任务步骤的用户消息是当前任务说明、此前尝试与
+   相关资料。
+4. **本轮循环历史**：从 `outputs` 分区按 `output:<execution_id>:` 前缀读回，重建 assistant（含 tool_calls）、
+   tool 结果与程序指令（user）消息。因此同一执行内的每一步都从黑板重新组装，而不是依赖进程内易变历史。
+5. **工具定义**：由工具代理按执行类型与提示词片段声明的 `tools` 组装为 OpenAI function schema；仍支持
+   `capability_request` 按需装载。
+
+## 三、统一最小循环
+
+每次模型执行（协调步骤或任务步骤）共用同一套 `work_executions` 记录与循环：
+
+1. 黑板程序调度排队执行，认领任务并固定工具权限快照；
+2. `PromptAssembler` 从黑板组装提示词；
+3. 调用共享 `LLMResource`（流式优先，失败回退非流式；每次请求计入项目每日预算）；
+4. **模型输出立即写入黑板 `outputs` 分区**，detail 记录 content、tool_calls、prompt_entry_ids、prompt_keys、model；
+5. 程序决定下一步：
+   - 有工具调用：逐个执行，结果写入 `outputs`，继续下一轮；
+   - 最终文本：协调步骤解析四段回复（`company-meta` JSON 块），按触发类型写入聊天或仅记活动日志；
+     任务步骤写入 artifacts/delivery 并触发协调步骤的 `task_delivered`；
+   - 空回复：写入一条程序指令重试一次，仍为空按失败收尾（用户消息触发时显示失败面板与重试按钮）；
+   - 预算到顶、异常、取消：按各自语义收尾并持久化。
+6. 每次执行结束写 `execution:<id>` 平台事实；空回复、工具参数解析失败、动作轮次上限（`round_limit`）都有明确记录。
+
+并发：同一项目的协调步骤串行（最多 1 个），任务步骤最多同时 5 个；任务由程序认领并持有 300 秒租约，执行期间续期，
+过期后取消原执行并标记失败。失败任务不会自动重试，可由协调步骤显式 `task_retry`。
+
+## 四、运行拓扑
 
 ```
 浏览器
   │  HTTP /api  ·  WebSocket /ws/{project_id}
   ▼
 宿主主服务（FastAPI，8800）
-  ├── 用户 API：项目、人才库、团队、活动日志、产品入口
-  ├── 项目编排：ProjectServiceManager / ProjectContainerManager
+  ├── 用户 API：项目、运行状态、任务、活动日志、产品入口、公司资源
+  ├── 项目编排：ProjectServiceManager / ProjectContainerManager / Controller
   └── 模型网关（独立应用，0.0.0.0:8890，项目令牌鉴权）
         │
         ▼
 项目容器（infinicorp/project:latest）
-  ├── 项目服务（8811）：黑板任务、统一执行、成长收尾、对话
+  ├── 项目服务（8811）：黑板程序、提示词组装、LLM 资源、任务调度、对话
   └── 产品服务（8000）：项目产出的可访问站点
 ```
 
 宿主把 `DATA_ROOT/projects/{project_id}` 挂载到容器 `/infinicorp`。项目数据与内部日志随项目持久化；
-容器停止、删除并重建后，项目服务按持久状态恢复，固定产品地址不变。
+容器停止、删除并重建后，项目服务按持久状态恢复，固定产品地址不变。宿主模式与容器模式共用同一套
+`ProjectRuntime`、`BlackboardProgram` 与提示词组装，仅在工具执行环境与模型访问路径上不同。
 
-前端「智能体模型」只驱动容器内智能体自己的思考和决策，不是项目内调用的 LLM 资源。模型网关负责
-令牌校验、项目预算计数与上游转发；上游渠道与模型配置保存在宿主用户目录
-`~/.infinicorp/config.json`（默认初始为空，由前端「智能体模型配置」增删改；可用
-`INFINICORP_CONFIG_PATH` 覆盖），网关按请求中的模型引用解析对应渠道和上游模型，配置修改后下一次
-请求生效。
+### 模型资源与预算
 
-模型可用性：网关转发每个请求后，按上游响应把最近一次结果记入 `DATA_ROOT/model_health.json`
-（`backend/core/model_health.py`）。上游返回的任何非 2xx 都算失败并归类：
-- 出现一次就提示：额度用完（402、`insufficient_quota` 等）、模型不可用（404，或错误码为
-  `model_not_found`，含中转站“该分组下无可用渠道”的 503）、密钥无效（401/403，含密钥里混入
-  非 ASCII 字符）、模型不支持平台必需的调用方式（例如不支持工具调用；`temperature` 等可选参数
-  被拒时网关会自动去掉重试，见下文，不会提示）。
-- 持续两分钟以上没有成功才提示：限流（429）、上游 5xx 与连不上、其余被拒绝的 4xx（如上下文超长），
-  避免单次抖动或某一条超长请求就报警。
-- 任意一次成功即恢复；用户点「重新检测」得到的失败立即显示，不等持续两分钟。没有可检测的模型
-  时「重新检测」会清掉旧的失败记录。失败时间带时区偏移，浏览器按本地时间显示。
+- 全局模型渠道配置保存在用户目录 `~/.infinicorp/config.json`（初始为空，由前端「模型配置」增删改；
+  可用 `INFINICORP_CONFIG_PATH` 覆盖）。网关按请求模型引用解析渠道与上游模型，配置修改后下一次请求生效。
+- 每个项目每天一份模型调用预算（`project_budgets`）。计数唯一发生在项目运行时：每次请求发送前由
+  `ModelBudget.try_consume` 加 1，重试/超时/错误各计一次；正好用满上限后切到 `budget_exhausted`，
+  用户可提高当日上限继续。模型网关只做令牌鉴权与转发，不重复计费。
+- 模型网关转发每个请求后把结果写入 `DATA_ROOT/model_health.json`（`model_health.py`）：额度用完、模型不可用、
+  密钥无效等不可恢复错误立即提示；限流、5xx、网络错误需持续两分钟才提示；任何一次成功即恢复。状态接口为
+  `GET /api/model-status` 与 `POST /api/model-status/check`。网关返回的错误会遮盖宿主 API 密钥。
+- 参数兼容（`backend/llm/param_compat.py`）：上游明确拒绝 `temperature` 等可选参数时去掉参数或把
+  `max_tokens` 改名为 `max_completion_tokens` 后重试并记住，最多调整 4 次；上下文超长等无法通过去参数解决的错误不重试。
+- 模型输出不额外设置平台上限，由用户模型服务与密钥额度控制；`finish_reason=length` 识别为截断失败并给出处理建议。
 
-第一类不会自己恢复，网关在响应里加 `x-should-retry: false`，OpenAI SDK 不再对它重试（SDK 默认
-对 408、409、429 和 5xx 重试 2 次）。状态里的上游消息只取错误说明字段（不取响应里回显的请求
-内容，避免把用户对话写进没有鉴权的状态接口），并去掉密钥后再保存；转给项目容器的错误响应
-也会遮盖宿主的 API 密钥。记录状态出任何错都不会影响模型请求本身。用户 REST 提供
-`GET /api/model-status` 与 `POST /api/model-status/check`：后者向默认模型发一条带工具定义和
-temperature 的 16 token 以内的检测请求，形状与智能体的真实调用一致。前端顶部横幅据此显示。
-
-参数兼容：新一批模型会拒绝平台默认带上的 `temperature` 或调用方显式传入的 `max_tokens` 等可选参数（例如
-“does not support non-default temperature”）。网关转发时，上游返回 400（或 422），错误说明里点名了
-我们发出的 `temperature`、`top_p`、`presence_penalty`、`frequency_penalty` 之一并明确说“不支持/
-已弃用/只能设为某值”，就去掉该参数重试；点名 `max_tokens` 并提示改用 `max_completion_tokens`
-时改名重试。一次请求最多调整 4 次。只看错误说明字段，不看响应里回显的请求内容；上下文超长、
-取值范围错误（如 top_p 必须在 (0, 1]）、笼统的“参数有误”不处理，因为去掉参数解决不了。重试
-成功后按（上游地址，上游模型名）记在进程内，保存 24 小时，之后同一模型的请求直接这样发送；
-重试失败的调整不会被记住；已记住的改名后来被上游拒绝时会忘掉重学。每条记住的做法各自保存
-24 小时。网关为此多发的请求不另占每日调用次数。判断逻辑在
-`backend/llm/param_compat.py`，网关、宿主直连的 `LLMClient`（创造者等）和「重新检测」共用；容器内
-的请求都经过网关，由网关处理。做法对应 LiteLLM 的 `drop_params`，用 33 条各家服务商的真实报错
-（`tests/behavior/fixtures/llm_param_errors.json`）验证了判断规则。
-
-项目容器不再从环境变量获得模型网关地址、令牌和模型名，也不获得宿主受控接口地址。宿主在创建/
-确保容器时把连接信息写到项目目录下的私有运行时配置 `.infinicorp-runtime.json`（不在工作区），
-只由项目服务进程读入内存使用；模型网关令牌与宿主桥令牌分开派生。`shell_exec` 和产品进程不会
-继承这些平台内部变量。
-
-## 三、项目内部
+## 五、项目内部
 
 ### 黑板
 
-项目库里有一张 append-only 的条目表，分六个分区：
+- 只进不出：更新 = 插入新行 + 把旧行标记 `superseded`，历史永不原地改写。
+- 可见范围：`project`（用户/模型/平台可读）、`delivery`（用户交付视图）、`platform`（仅程序/系统写入与读取，
+  不进入模型提示词与用户黑板视图）。
+- `summary` / `detail` 分层：列表只返回摘要，全文按条目 id 懒加载；提示词组装按前缀批量读取 detail。
+- 来源 `source` 取 `system` / `program` / `model` / `user`。
 
-| 分区 | 内容 |
-|---|---|
-| `tasks` | 任务发布、认领、状态与交付要求 |
-| `facts` | 事实、决策与约束 |
-| `artifacts` | 产物索引 |
-| `failures` | 失败与阻塞原因 |
-| `claims` | 岗位认领与租约 |
-| `delivery` | 交付记录 |
+### 公司模板
 
-更新等于插新行并把旧行标记为 superseded，永不原地改历史。条目带可见范围
-（`project / delivery / agent_private / platform`），列表、详情、实时推送、工具与上下文共用同一套
-服务端过滤。
+创建公司时可指定 `template`：
 
-### 统一临时执行
+- `asr_transcribe`（ASR 转写公司）：补默认业务描述；写入工作区 `company/PLAYBOOK.md` 与 `tools/asr_transcribe.py`；
+  在黑板写入 `prompt:company:playbook`、`prompt:company:acceptance`、`prompt:role:transcribe`、
+  `prompt:role:qa`，以及 `company:profile` 事实（模板、名称、使命、提示词 key 列表）。
+- `custom`（自定义公司）：写入通用公司工作准则、验收标准与基础提示词，不添加角色片段。
 
-Leader 与普通成员共用 `AgentExecutionEngine`。每次执行创建临时执行对象：
+用户提交工作后，公司按黑板上的标准流程发布任务、独立质检并用 `send_file` 交付最终文件；交付后保持运行。
+平台不会把第一个需求自动变成“首个可访问产品”任务；产品服务保留给业务本身需要网站/服务的公司。
 
-1. 按执行快照组装上下文：身份、岗位职责、公司资料（业务范围与标准流程 `company:profile`）、当前任务、
-   项目环境与资源说明、相关技能正文；Leader 额外拿到原始目标、当前需求、最近用户工作请求与附件、
-   最近任务状态与最近交付，成员只拿本任务说明、此前尝试与相关资料，不混入用户私聊和其它任务。
-2. 只装载本次执行需要的工具定义。执行开始时固定权限快照；模型通过 `capability_request`
-   申请能力，申请说明里列出当前可申请的能力名称。写准确的能力名称（或常见中文叫法）可以加载
-   任何已授权的能力；只写一句话需求，或有的名称没认出来时，只会按文字补上查看类能力
-   （查看文件、任务、岗位、人才库、知识、产品状态），不会因为一句话顺带加载写文件、执行命令、
-   招聘、完成项目等会改动项目的能力，结果里会说明并列出还能申请的能力。没有任何能力对得上时
-   返回 `capability_denied` 加说明和可申请清单，不扩大权限；未授权的能力永远不会出现在清单里。
-3. 模型返回的工具调用由执行引擎校验并执行；执行结果由宿主校验后写回黑板。
-4. 执行结束释放对象；技能与记忆按版本固化，下一次执行使用新版本。
+### 巡检（心跳）与恢复
 
-同一项目的 Leader 执行串行运行（同一时刻只运行一轮），后续用户消息、任务交付/失败等触发排队等待，
-避免多个 Leader 同时判读状态和重复交付；普通成员仍允许同一 Agent 最多 5 个并行执行。
-
-执行过程通过项目 WebSocket 实时推送：`execution_update` 发送完整进度快照（阶段、步骤、
-中文工具摘要与耗时、流式回复草稿、失败原因），`execution_delta` 发送可见回复增量（会去掉
-`leader-meta` 内部块）。模型客户端在提供流式工具调用能力时优先流式输出，否则自动回退普通调用。
-模型密钥由用户提供，客户端默认不传 `max_tokens`，把输出长度和费用交给用户自己的模型服务与
-密钥额度控制，不额外加一层可能过早截断的上限；调用方需要时仍可显式传入。推理模型（如
-deepseek-flash）的思考内容也计入模型服务的输出额度，所以收到 `finish_reason=length` 时不再把
-空正文当正常回复，而是抛出明确的截断错误，并据此生成失败原因和处理建议。
-用户消息执行失败时，会在对话中写入可重试的失败提示（记录 `error_code` 与 `hint`）；重试复用
-原用户消息和执行输入，不重复插入用户消息，同一条消息已有排队/运行中的执行或已经成功时不会
-再次创建执行。初始化聊天历史时会对照已成功的用户消息执行，给被重试解决的旧失败提示补上
-`resolved` 标记，刷新后仍能看出该消息已重试成功。Leader 状态变更通过 `leader_status` 推送，
-产品状态变更通过 `product_update` 推送；WebSocket `init` 携带 `leader_state` 与当前排队/
-运行中的 `executions`，刷新或重连后可恢复处理卡片。
-
-持久提示词只写身份、方法与标准，不绑定黑板协议、宿主环境或具体托管架构；决策边界写在
-Leader 模板与宪法里：技术选型、实现方式、测试手段由团队内部决定，只有业务目标、范围/优先级、
-预算与必须由用户提供的业务信息才向用户确认；交付前需要独立质检或验收证据，最终文件用 `send_file` 交付。
-
-### 任务流转与交付
-
-- Leader 调 `task_publish(position_id)` 发布任务；调度器按岗位寻找任职 Agent。
-- 任职 Agent 认领后获得租约；执行超时或中断按认领规则收尾，不把中断当成成功。
-- 任务指令要求真实产物、产物路径、可核查证据和交付前自检；普通成员不直接操作原始黑板。
-- 任务交付后触发 Leader 下一轮（串行执行）；需要质检的公司流程由独立岗位完成任务，执行者不能自判合格。
-- 失败原因写入 `failures`；连续失败达到上限后停止并由 Leader 决定重试、换人、改方案或放弃。
-- Leader 用 `send_file` 把成果文件发给用户；已用 `send_file` 交付成功的轮次不再重复发送最终文本。
-  Leader 调用 `complete_project` 只适用于用户明确要求关闭公司/结束项目；模板公司会拒绝在单次工作交付后结束项目。
-
-### 巡检（心跳）
-
-- 心跳间隔仍为 10 分钟；只有项目处于 active + working、距离最近一次真实活动满 10 分钟，且没有排队/运行中的
-  执行、成员任务或轮次时才触发。用户消息、执行排队/开始/结束都会刷新活动时间，避免忙碌时并发巡检。
-- 巡检提示是固定的内部检查：未完成任务、未交付用户请求、未验收产物、返工阻塞；没有待办就一行结束，
-  不向用户提问、不要求确认。
-- 巡检结果只写入活动日志（`leader_decision` / `内部巡检`），不写入 `conversations`、不推送到用户聊天。
-- 容器重建后的恢复轮次同样以内部方式记录，不向用户发送内部检查过程。
+- 心跳间隔 10 分钟；只有项目处于 `active + working`、距离最近一次真实活动满 10 分钟，且没有排队/运行中的执行或任务
+  时才触发。
+- 巡检指令来自黑板 `prompt:trigger:heartbeat`，结果只写活动日志（`program_decision` / `内部巡检`），不进入聊天。
+- 容器重建后，此前跑过协调步骤的 `working` 公司自动触发 `recovery`（结果同样只记活动日志）；
+  `paused / waiting_user / budget_exhausted / completed / archived` 不自动恢复。
+- 暂停期间的用户消息持久化为排队执行，不调用模型；继续项目后自动处理。已关闭（completed）的公司再次收到用户消息时
+  自动恢复为 `active + working`。
 
 ### 产品服务（可选）
 
-公司业务本身需要网站/服务时，项目服务在容器内托管站点。宿主通过固定路径 `/products/{project_id}/` 代理访问，
-对浏览器暴露的地址不随容器重建改变。版本号只在成功部署时增加。普通文件类工作不需要启动产品服务。
-
-产品入口由平台程序统一负责：前端根据用户当前访问平台的地址生成完整产品链接并展示在工作区顶部；
-容器内智能体只看到项目内的固定路径，不知道平台对外地址，也不承担向用户转告完整地址的职责。
+公司业务需要网站/服务时，项目服务在容器内托管站点。宿主通过 `/products/{project_id}/` 代理访问，浏览器侧完整地址
+由平台前端基于当前访问地址生成并显示在工作区顶部；产品版本只在成功部署后递增。普通文件类工作不需要产品服务。
 
 ### 公司资源（项目资源）
 
-项目产出需要调用外部 LLM、ASR、搜索、其他 API 或远程 SSH 时，由用户在项目工作区的「公司资源」
-表单中填写，每行是「键 / 值 / 备注」，保存在项目库的 `project_resources` 表。
+项目需要外部 LLM、ASR、搜索、其他 API 或 SSH 时，用户在「公司资源」表单填写键/值/备注，保存在项目库
+`project_resources` 表。键必须是合法环境变量名且不能占用平台保留名；保存后注入容器内 `shell_exec` 命令与产品进程。
+模型上下文中只显示键与备注，不显示值。
 
-- 键必须是合法环境变量名（字母、数字、下划线，不能以数字开头），不重复，且不能占用平台保留名。
-- 保存后，键值作为环境变量注入容器内 `shell_exec` 命令和产品进程；修改后下一次命令执行或产品
-  重启生效。
-- 智能体每次执行的只读上下文会展示资源键和备注，帮助它理解变量用途；值不进入模型上下文。
-- 平台「智能体模型」和项目资源是两层：前者只给智能体自身思考，后者只用于用户项目。
-
-## 四、知识与成长
-
-- 全局知识基线在 `DATA_ROOT/global_knowledge/`，项目成长按 `(project_id, agent_id)` 作用域存放。
-- 技能正文按版本保存，执行时只加载相关有效版本。
-- 成员成长可以回流人才库：复制当时的提示词、技能与记忆，生成新智能体，原成员不受影响。
-- 当前检索是词面子串匹配，不是语义检索，中文不切词。
-
-## 五、数据布局
+## 六、数据布局
 
 ```
 DATA_ROOT/
-├── projects.db                 全局库：人才、岗位、项目索引、预算、活动日志
+├── projects.db                 全局库：项目索引（status/run_state/started/runtime_mode）、预算、
+│                               活动日志、work_executions、runtime_events、项目资源、工具调用
 ├── projects/{project_id}/
-│   ├── project.db              项目库：黑板、任务、执行、对话、成长、项目资源
-│   ├── .infinicorp-runtime.json 运行时私有配置：模型网关与宿主桥连接信息（0600）
-│   └── ...                     项目工作区与产品文件
-├── global_knowledge/           全局知识基线（skills / memories）
+│   ├── project.db              项目库：同一套当前表结构（无旧智能体/岗位/技能/记忆表）
+│   ├── workspace/              项目工作区（uploads / outputs / tools / company 等）
+│   ├── logs/runtime.log        项目运行时日志
+│   ├── manifest.json           项目清单（无密钥）
+│   └── .infinicorp-runtime.json 私有运行时配置：模型网关地址与令牌（0600）
 ├── model_gateway_secret        项目令牌派生密钥（0600）
-└── model_health.json           最近一次模型调用结果（页面顶部提示用，可随时删除）
+└── model_health.json           最近一次模型调用结果（可随时删除）
 ```
 
-## 六、主要模块
+旧版本数据不迁移；数据库初始化直接创建当前结构。
+
+## 七、主要模块
 
 | 模块 | 职责 |
 |---|---|
-| `backend/api/` | 用户 REST 与 WebSocket；项目容器入口代理 |
-| `backend/core/blackboard.py` | 六分区 append-only 黑板 |
-| `backend/core/company_templates.py` | 公司业务模板：岗位、专属成员、标准流程与公司资料 |
-| `backend/core/company_assets/asr_transcribe.py` | ASR 转写公司使用的工作区转写脚本模板 |
-| `backend/core/execution_engine.py` | 统一临时执行与工具调用 |
-| `backend/core/tool_broker.py` | 工具权限快照、按需装载与拒绝语义 |
-| `backend/core/context_builder.py` | 架构中立的执行上下文组装 |
-| `backend/core/project_service_manager.py` | 宿主侧项目服务与产品入口 |
+| `backend/api/routes.py` | 用户 REST 与 WebSocket、项目文件与沙箱接口 |
+| `backend/api/runtime_routes.py` | 运行状态、任务、预算与暂停/继续/停止/重开 |
+| `backend/api/model_config_routes.py` / `model_status_routes.py` | 模型配置与模型可用性状态接口 |
+| `backend/core/blackboard.py` | 八分区 append-only 黑板与可见范围过滤 |
+| `backend/core/prompt_fragments.py` | 提示词片段读写、基础片段与触发指令 |
+| `backend/core/prompt_assembler.py` | 按规则从黑板组装结构化提示词与工具 |
+| `backend/core/company_templates.py` | 公司业务模板：工作区资料、提示词片段与公司资料 |
+| `backend/core/company_assets/asr_transcribe.py` | ASR 转写脚本模板 |
+| `backend/core/llm_resource.py` | 项目共享 LLM 调用入口 |
+| `backend/core/model_budget.py` | 每日调用预算与预算包装客户端 |
+| `backend/core/blackboard_program.py` | 统一最小循环、触发调度、工具执行与收尾 |
+| `backend/core/blackboard_tasks.py` | 黑板任务发布、认领、租约、交付、失败与重试 |
+| `backend/core/tool_broker.py` | 按步骤类型的工具权限快照与按需装载 |
+| `backend/core/tools.py` | 文件/命令/产品/任务/提示词/黑板工具实现 |
+| `backend/core/program_tools.py` | 协调步骤专属工具 schema |
+| `backend/core/reply_format.py` | 四段回复解析与完成汇报 |
+| `backend/core/execution_progress.py` | 执行进度快照与实时广播 |
+| `backend/core/project_runtime.py` | 项目运行时：黑板、程序、产品、对话、资源、暂停/继续 |
+| `backend/core/project_service.py` | 容器内项目服务与内部 HTTP/WS 接口 |
+| `backend/core/project_service_manager.py` | 宿主侧项目服务编排与请求转发 |
 | `backend/core/container_manager.py` | 项目容器创建、停止、删除与重建 |
-| `backend/core/model_gateway.py` | 项目令牌、预算计数与按模型配置转发 |
-| `backend/core/model_health.py` | 模型可用性状态：失败归类、状态文件与「重新检测」 |
-| `backend/llm/param_compat.py` | 上游拒绝可选参数（temperature 等）时去掉或改名重试并记住 |
+| `backend/core/model_gateway.py` | 项目令牌鉴权、按模型配置转发与参数兼容 |
+| `backend/core/model_health.py` | 模型可用性状态与重新检测 |
 | `backend/core/model_config.py` | 用户级模型渠道配置读写与模型解析 |
-| `backend/core/runtime_config.py` | 项目容器运行时私有配置与子进程环境隔离 |
+| `backend/core/runtime_config.py` | 项目容器私有运行时配置与子进程环境隔离 |
 | `backend/core/project_resources.py` | 项目资源校验、存储、只读视图与环境变量映射 |
-| `backend/core/knowledge_store.py` | 全局知识、项目成长与检索 |
 | `backend/db/database.py` | 全局库、数据目录与退出收尾 |
 
-## 七、边界
+## 八、边界
 
 - 用户 API 与 WebSocket 目前没有鉴权，只适合可信网络。
 - 本地模式（没有 Docker 时）直接在宿主执行工具，没有隔离，仅用于开发。

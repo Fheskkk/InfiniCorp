@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { modelConfigApi, type ModelConfigData } from './api'
-import TalentPoolView from './components/TalentPoolView.vue'
 import ProjectsView from './components/ProjectsView.vue'
 import ProjectWorkspace from './components/ProjectWorkspace.vue'
 import ModelConfigView from './components/ModelConfigView.vue'
@@ -13,7 +12,7 @@ import {
   stopModelStatusPolling,
 } from './composables/useModelStatus'
 
-type View = 'talent' | 'projects' | 'workspace' | 'model-config'
+type View = 'projects' | 'workspace' | 'model-config'
 const view = ref<View>('projects')
 const workspaceProjectId = ref<string>('')
 const modelConfigReady = ref(false)
@@ -74,8 +73,7 @@ onUnmounted(stopModelStatusPolling)
       </div>
       <div class="nav-tabs">
         <button :class="{ active: view === 'projects' || view === 'workspace' }" @click="backToProjects">🏢 公司</button>
-        <button :class="{ active: view === 'talent' }" @click="view = 'talent'">🧑‍💼 人才库</button>
-        <button :class="{ active: view === 'model-config' }" @click="openModelConfig">🧩 智能体模型</button>
+        <button :class="{ active: view === 'model-config' }" @click="openModelConfig">🧩 模型配置</button>
       </div>
     </nav>
 
@@ -89,9 +87,8 @@ onUnmounted(stopModelStatusPolling)
 
     <!-- 视图区 -->
     <div class="view-area">
-      <TalentPoolView v-if="view === 'talent'" />
       <ProjectsView
-        v-else-if="view === 'projects'"
+        v-if="view === 'projects'"
         :models-configured="hasModels"
         @open="openWorkspace"
       />

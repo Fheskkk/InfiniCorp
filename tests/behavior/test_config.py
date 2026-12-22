@@ -33,7 +33,6 @@ LIVE_VARS = {
     "INFINICORP_PROJECT_IMAGE",
     "INFINICORP_PROJECT_RUNTIME",
     "INFINICORP_PROJECT_SERVICE_INPROCESS",
-    "INFINICORP_HOST_API",
     "INFINICORP_CONFIG_PATH",
     "HOST",
     "PORT",
@@ -185,14 +184,12 @@ def test_data_root_is_frozen_after_import(tmp_path, monkeypatch):
     assert frozen == Path(os.environ["INFINICORP_DATA_ROOT"]), "conftest 的前置条件变了"
     assert db_mod.DB_PATH == frozen / "projects.db"
     assert db_mod.PROJECTS_DIR == frozen / "projects"
-    assert db_mod.GLOBAL_KNOWLEDGE_DIR == frozen / "global_knowledge"
 
     late = tmp_path / "晚了一步"
     monkeypatch.setenv("INFINICORP_DATA_ROOT", str(late))
     assert db_mod.DATA_ROOT == frozen
     assert db_mod.get_project_dir("p") == frozen / "projects" / "p"
     assert str(late) not in str(db_mod.get_project_sandbox_dir("p"))
-    assert db_mod.get_project_memory_dir("p") == frozen / "projects" / "p" / "project_memory"
 
 # ─── 默认值与未设后果 ──────────────────────────────
 
@@ -294,8 +291,8 @@ def test_python_m_backend_main_actually_binds_the_host_and_port_it_reads(tmp_pat
 
 # ─── 启动钩子 ────────────────────────────────────
 
-def test_startup_effects_are_current_data_dirs_tables_and_agents(tmp_path):
-    """真跑一遍 lifespan 的实际产物 —— 顶层只有当前数据条目、14 张表，没有旧迁移标记和 companies"""
+def test_startup_effects_are_data_dirs_and_new_tables(tmp_path):
+    """真跑一遍 lifespan 的实际产物 —— 只创建当前数据目录与当前表结构，不播种智能体"""
     probe = "\n".join((
         "import asyncio, json, os, pathlib",
         "import backend.main as m",
@@ -305,10 +302,9 @@ def test_startup_effects_are_current_data_dirs_tables_and_agents(tmp_path):
         "        cur = await d._db.execute(\"SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'\")",
         "        rows = await cur.fetchall()",
         "        tables = sorted(r['name'] for r in rows)",
-        "        cur = await d._db.execute('SELECT COUNT(*) AS n FROM agents')",
-        "        agents = (await cur.fetchone())['n']",
         "        dirs = sorted(p.name for p in pathlib.Path(os.environ['INFINICORP_DATA_ROOT']).iterdir())",
-        "        print('JSON' + json.dumps({'tables': tables, 'agents': agents, 'top_dirs': dirs}), flush=True)",
+        "        paths = sorted(m.app.openapi()['paths'])",
+        "        print('JSON' + json.dumps({'tables': tables, 'top_dirs': dirs, 'paths': paths}), flush=True)",
         "asyncio.run(run())",
     ))
     res = run_python(
@@ -323,34 +319,28 @@ def test_startup_effects_are_current_data_dirs_tables_and_agents(tmp_path):
     assert res.returncode == 0, res.stderr
     out = json.loads(json_line(res))
     assert out["tables"] == [
-        "activity_log", "agent_executions", "agent_prompt_versions", "agents",
-        "blackboard_entries", "conversations", "memories",
-        "project_budgets", "project_positions", "projects", "skills", "task_attempts",
-        "tasks", "tool_calls",
+        "activity_log", "blackboard_entries", "conversations", "project_budgets",
+        "project_resources", "projects", "runtime_events", "tool_calls",
+        "work_executions",
     ], out["tables"]
-    assert len(out["tables"]) == 14
-    assert "companies" not in out["tables"]
-    assert out["agents"] == 11, "启动钩子播种 10 个模板 + 1 个创造者"
-    assert out["top_dirs"] == ["global_knowledge", "projects", "projects.db"]
-    assert (tmp_path / "global_knowledge" / "skills").is_dir()
-    assert (tmp_path / "global_knowledge" / "memories").is_dir()
-    assert not (tmp_path / "companies").exists()
+    assert out["top_dirs"] == ["projects", "projects.db"]
+    assert not any("talent" in p or "/team" in p or "/agents" in p or "leader" in p
+                   for p in out["paths"])
+    assert any("runtime" in p for p in out["paths"])
+    assert not (tmp_path / "global_knowledge").exists()
 
 @pytest.mark.integration
-def test_seeding_only_runs_when_the_pool_is_empty(tmp_path):
-    """播种仅当 agents 为空；第二次跑 lifespan 不会补种到 20（11 = 10 模板 + 1 创造者）"""
+def test_startup_is_idempotent_and_creates_no_talent_seed(tmp_path):
+    """重复跑 lifespan 不增加表或数据；不再有智能体播种"""
     probe = "\n".join((
-        "import asyncio, json",
+        "import asyncio, json, sqlite3, os",
         "import backend.main as m",
         "async def run():",
         "    async with m.app.router.lifespan_context(m.app):",
-        "        from backend.db import database as d",
-        "        from backend.core.talent_pool import get_talent_pool",
-        "        pool = await get_talent_pool()",
-        "        reseed = await pool.seed_templates_if_empty()",
-        "        cur = await d._db.execute('SELECT COUNT(*) AS n FROM agents')",
-        "        row = await cur.fetchone()",
-        "        print('JSON' + json.dumps({'reseed': reseed, 'n': row['n']}), flush=True)",
+        "        first = sorted(p.name for p in __import__('pathlib').Path(os.environ['INFINICORP_DATA_ROOT']).iterdir())",
+        "    async with m.app.router.lifespan_context(m.app):",
+        "        second = sorted(p.name for p in __import__('pathlib').Path(os.environ['INFINICORP_DATA_ROOT']).iterdir())",
+        "    print('JSON' + json.dumps({'first': first, 'second': second}), flush=True)",
         "asyncio.run(run())",
     ))
     res = run_python(
@@ -364,13 +354,7 @@ def test_seeding_only_runs_when_the_pool_is_empty(tmp_path):
     )
     assert res.returncode == 0, res.stderr
     out = json.loads(json_line(res))
-    assert out["reseed"] == 0, "库非空时又播了一次"
-    assert out["n"] == 11
-
-    from backend.core.agent_templates import AGENT_TEMPLATES
-
-    assert len(AGENT_TEMPLATES) == 10
-    assert len({t["card_front"]["title"] for t in AGENT_TEMPLATES}) == 6
+    assert out["first"] == out["second"] == ["projects", "projects.db"]
 
 # ─── 关闭钩子 ────────────────────────────────────
 

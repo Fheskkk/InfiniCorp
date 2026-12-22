@@ -24,7 +24,7 @@
   --text-accent: #58a6ff;
   --text-link: #58a6ff;
 
-  /* 智能体配色 - 柔和但可辨识 */
+  /* 状态与角色配色 - 柔和但可辨识 */
   --color-pm: #d2a8ff;        /* 产品经理 - 紫 */
   --color-planner: #7ee787;   /* 规划师 - 绿 */
   --color-architect: #79c0ff; /* 架构师 - 蓝 */

@@ -1,7 +1,7 @@
-"""活动日志 - 只追加的项目事件流（字段约定见 ）
+"""活动日志 - 只追加的项目事件流。
 
-先落地最小能力：写入用户消息、Leader 轮次触发、项目重新开启 / 恢复完成态
-等记录。查询接口与界面调整归。
+记录用户消息、黑板程序决策、模型执行、任务生命周期、提示词更新与运行状态变化。
+actor 取值为 user / program / model / system。
 """
 
 import json
@@ -11,21 +11,20 @@ from typing import Optional
 from ..db.database import Database, get_db
 
 _FIELDS = (
-    "id", "project_id", "occurred_at", "type", "position_id", "agent_id",
+    "id", "project_id", "occurred_at", "type",
     "action", "result", "task_id", "detail", "actor",
 )
 
-# 记录类型至少覆盖这些动作（每种类型都有一条产生它的动作路径）
 ACTIVITY_TYPES = (
-    "user_message", "leader_decision", "position_created", "position_deleted",
-    "member_hired", "member_fired", "member_replaced", "creator_request",
-    "task_assigned", "task_output", "tool_call", "budget_event",
+    "user_message", "program_decision", "context_read", "program_report",
+    "tool_call", "task_output", "task_failure", "budget_event",
     "paused", "resumed", "stopped", "heartbeat", "round_limit",
-    "task_failure", "project_completed", "project_reopened", "reflux",
+    "project_completed", "project_reopened", "prompt_updated",
     "service_resumed",
 )
 
 ACTIVITY_RESULTS = ("success", "rejected", "failed", "info")
+ACTIVITY_ACTORS = ("user", "program", "model", "system")
 
 
 def _parse_moment(value: str) -> datetime:
@@ -49,8 +48,6 @@ class ActivityLog:
         *,
         action: str = "",
         result: str = "info",
-        position_id: Optional[str] = None,
-        agent_id: Optional[str] = None,
         task_id: Optional[str] = None,
         detail: Optional[dict] = None,
         actor: str = "system",
@@ -63,15 +60,13 @@ class ActivityLog:
             cursor = await self.db.execute(
                 """
                 INSERT INTO activity_log
-                (project_id, occurred_at, type, position_id, agent_id, action, result, task_id, detail, actor)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (project_id, occurred_at, type, action, result, task_id, detail, actor)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     project_id,
                     occurred_at,
                     type,
-                    position_id,
-                    agent_id,
                     action,
                     result,
                     task_id,
@@ -98,7 +93,6 @@ class ActivityLog:
         return item
 
     async def list_for_project(self, project_id: str) -> list[dict]:
-        """按时间升序读取某项目的全部记录（查询接口会在此基础上扩展）"""
         if self.db is None:
             return []
         rows = await self.db.fetch_all(
@@ -115,8 +109,7 @@ class ActivityLog:
         start: Optional[str] = None,
         end: Optional[str] = None,
         type: Optional[str] = None,
-        position_id: Optional[str] = None,
-        agent_id: Optional[str] = None,
+        actor: Optional[str] = None,
         task_id: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
@@ -126,8 +119,7 @@ class ActivityLog:
         params: list = [project_id]
         for column, value in (
             ("type", type),
-            ("position_id", position_id),
-            ("agent_id", agent_id),
+            ("actor", actor),
             ("task_id", task_id),
         ):
             if value is not None:

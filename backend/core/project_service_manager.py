@@ -15,7 +15,6 @@ from typing import Optional
 import httpx
 
 from backend.core.container_manager import ProjectContainerManager
-from backend.core.position_manager import PositionManager
 from backend.core.project_manager import get_project_manager
 from backend.core.project_service import ProjectService
 from backend.core.project_store import ProjectStore
@@ -24,7 +23,6 @@ from backend.db.database import DATA_ROOT
 
 
 def _error_detail(body: bytes, fallback: str) -> str:
-    """从内部服务错误响应里取出可读 detail。"""
     try:
         data = json.loads(body)
     except (TypeError, ValueError):
@@ -40,9 +38,6 @@ def _error_detail(body: bytes, fallback: str) -> str:
     return fallback
 
 
-# 容器内项目服务运行在 uvicorn 上，默认空闲 5 秒就关闭 keep-alive 连接。
-# 宿主客户端保留空闲连接的时间必须明显短于它：否则前端每 5 秒轮询一次
-# Leader 状态时，会复用容器刚好准备关闭的连接，报 RemoteProtocolError 并返回 500。
 PROJECT_SERVICE_KEEPALIVE_EXPIRY = 1.0
 
 
@@ -66,7 +61,6 @@ class ProjectServiceManager:
         self._services: dict[str, ProjectService] = {}
         self._clients: dict[str, httpx.AsyncClient] = {}
         self._subscriptions: dict[str, asyncio.Task] = {}
-        # 同一项目首次访问可能被多个请求并发触发，必须串行启动，避免重复订阅事件
         self._start_locks: dict[str, asyncio.Lock] = {}
         self._broadcast_fn = None
         self._container_manager = None
@@ -91,30 +85,25 @@ class ProjectServiceManager:
     async def create_project(
         self, name: str, description: str = "", template: Optional[str] = None,
     ) -> dict:
+        from backend.core.blackboard import Blackboard
         from backend.core.company_templates import (
-            COMPANY_CREATED_PROMPT,
             get_company_template,
             resolve_company_description,
             seed_company_template,
         )
-        from backend.core.talent_pool import get_talent_pool
 
         template_def = get_company_template(template)
         resolved_description = resolve_company_description(template_def, description)
-        pool = await get_talent_pool()
-        leader = await pool.create_leader(name)
         project_id = uuid.uuid4().hex[:8]
         project_dir = self.data_root / "projects" / project_id
+        pm = await get_project_manager()
         try:
             store = ProjectStore(project_id, data_root=self.data_root)
             await store.initialize(
                 name=name,
                 description=resolved_description,
-                leader_id_card=leader.id_card,
             )
-            await store.save_agent_snapshot(leader)
-            positions = PositionManager(store.db)
-            await positions.create_leader_position(project_id, leader.id_card)
+            blackboard = Blackboard(project_id, store.db)
             try:
                 await seed_company_template(
                     project_id=project_id,
@@ -122,26 +111,17 @@ class ProjectServiceManager:
                     name=name,
                     description=resolved_description,
                     workspace_dir=store.workspace_dir,
-                    positions=positions,
-                    pool=pool,
-                    snapshot_db=store.db,
-                    blackboard_db=store.db,
+                    blackboard=blackboard,
                 )
             finally:
                 await store.close()
 
-            pm = await get_project_manager()
             await pm.create_containerized_project(
-                project_id, name, resolved_description, leader.id_card,
+                project_id, name, resolved_description,
             )
             await self.ensure_started(project_id)
-            await self.trigger_round(
-                project_id, "project_created", COMPANY_CREATED_PROMPT,
-            )
-            return {
-                "project": await pm.get_project(project_id),
-                "leader": leader.to_summary(),
-            }
+            await self.trigger_program(project_id, "project_created", "")
+            return {"project": await pm.get_project(project_id)}
         except Exception:
             await self._discard(project_id)
             try:
@@ -149,7 +129,6 @@ class ProjectServiceManager:
             except Exception as exc:
                 print(f"[项目服务] 回滚全局项目行失败: {exc}")
             shutil.rmtree(project_dir, ignore_errors=True)
-            await pool.delete(leader.id_card)
             raise
 
     async def _discard(self, project_id: str):
@@ -231,7 +210,6 @@ class ProjectServiceManager:
         try:
             async with websockets.connect(ws_url) as socket:
                 async for raw in socket:
-                    import json
                     await self._broadcast(project_id, json.loads(raw))
         except asyncio.CancelledError:
             raise
@@ -250,18 +228,40 @@ class ProjectServiceManager:
             raise RuntimeError("项目服务未启动")
         return client
 
+    async def _drop_client(self, project_id: str) -> None:
+        """丢弃指向旧项目服务地址的连接与事件订阅；容器重启换端口后重新发现。"""
+        task = self._subscriptions.pop(project_id, None)
+        if task is not None:
+            task.cancel()
+        client = self._clients.pop(project_id, None)
+        if client is not None:
+            await client.aclose()
+
+    async def _request(self, project_id: str, method: str, path: str, **kwargs):
+        """向容器内项目服务发请求；连接失败（如容器重启换了宿主端口）时重新发现并重试一次。"""
+        await self.ensure_started(project_id)
+        try:
+            return await self._client(project_id).request(method, path, **kwargs)
+        except (
+            httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError,
+            httpx.ReadError, httpx.WriteError,
+        ):
+            await self._drop_client(project_id)
+            await self.ensure_started(project_id)
+            return await self._client(project_id).request(method, path, **kwargs)
+
     async def get_state(self, project_id: str) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).get_state()
-        response = await self._client(project_id).get("/internal/state")
+        response = await self._request(project_id, "GET", "/internal/state")
         return response.json()
 
     async def get_product(self, project_id: str) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).get_product()
-        response = await self._client(project_id).get("/internal/product")
+        response = await self._request(project_id, "GET", "/internal/product")
         return response.json()
 
     async def product_action(self, project_id: str, payload: dict) -> dict:
@@ -269,8 +269,8 @@ class ProjectServiceManager:
         if project_id in self._services:
             runtime = self._service(project_id).runtime
             return await runtime.product.action(payload["action"], payload)
-        response = await self._client(project_id).post(
-            "/internal/product", json=payload,
+        response = await self._request(
+            project_id, "POST", "/internal/product", json=payload,
         )
         return response.json()
 
@@ -278,7 +278,6 @@ class ProjectServiceManager:
         self, project_id: str, path: str, method: str,
         headers: dict, body: bytes, query: str = "",
     ):
-        """把固定产品地址转发到产品端口，不经过项目管理接口。"""
         descriptor = await self.get_product(project_id)
         product = descriptor["product"]
         if product["status"] != "running":
@@ -329,8 +328,8 @@ class ProjectServiceManager:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return self._service(project_id).runtime.get_chat_history(limit)
-        response = await self._client(project_id).get(
-            "/internal/chat/history", params={"limit": limit}
+        response = await self._request(
+            project_id, "GET", "/internal/chat/history", params={"limit": limit}
         )
         return response.json()["messages"]
 
@@ -351,8 +350,8 @@ class ProjectServiceManager:
         }
         if client_message_id is not None:
             payload["client_message_id"] = client_message_id
-        response = await self._client(project_id).post(
-            "/internal/chat", json=payload,
+        response = await self._request(
+            project_id, "POST", "/internal/chat", json=payload,
         )
         return response.json()
 
@@ -360,45 +359,21 @@ class ProjectServiceManager:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).get_live_state()
-        response = await self._client(project_id).get("/internal/live-state")
+        response = await self._request(project_id, "GET", "/internal/live-state")
         return response.json()
 
     async def retry_execution(self, project_id: str, execution_id: str) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).retry_execution(execution_id)
-        response = await self._client(project_id).post(
-            f"/internal/executions/{execution_id}/retry"
+        response = await self._request(
+            project_id, "POST", f"/internal/executions/{execution_id}/retry"
         )
         if response.status_code >= 400:
             return {
                 "error": _error_detail(response.content, "重试失败"),
                 "status_code": response.status_code,
             }
-        return response.json()
-
-    async def chat_direct(
-        self, project_id: str, id_card: str, content: str,
-        attachments: Optional[list] = None,
-        client_message_id: Optional[str] = None,
-    ) -> dict:
-        await self.ensure_started(project_id)
-        if project_id in self._services:
-            runtime = self._service(project_id).runtime
-            if id_card != runtime.leader_id_card:
-                return {"error": "只能与项目 Leader 对话", "status_code": 400}
-            return {"result": await runtime.leader_chat_direct(
-                id_card, content, attachments,
-                client_message_id=client_message_id,
-            )}
-        payload = {
-            "content": content, "attachments": list(attachments or []),
-        }
-        if client_message_id is not None:
-            payload["client_message_id"] = client_message_id
-        response = await self._client(project_id).post(
-            "/internal/chat/direct", json=payload,
-        )
         return response.json()
 
     # ─── 文件上传与下载转发 ─────────────────────────
@@ -424,7 +399,6 @@ class ProjectServiceManager:
             return json.loads(body)
 
     async def open_download(self, project_id: str, rel: str):
-        """返回 (异步字节流, 文件名, MIME)；容器项目流式转发内部文件接口。"""
         await self.ensure_started(project_id)
         if project_id in self._services:
             import mimetypes
@@ -465,12 +439,15 @@ class ProjectServiceManager:
             response.headers.get("content-type") or "application/octet-stream",
         )
 
-    async def trigger_round(self, project_id: str, trigger: str, prompt: str = "") -> dict:
+    async def trigger_program(
+        self, project_id: str, trigger: str, prompt: str = "",
+    ) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
-            return await self._service(project_id).trigger_round(trigger, prompt)
-        response = await self._client(project_id).post(
-            "/internal/round", json={"trigger": trigger, "prompt": prompt}
+            return await self._service(project_id).trigger_program(trigger, prompt)
+        response = await self._request(
+            project_id, "POST", "/internal/trigger",
+            json={"trigger": trigger, "prompt": prompt},
         )
         return response.json()
 
@@ -478,7 +455,7 @@ class ProjectServiceManager:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).get_resources()
-        response = await self._client(project_id).get("/internal/resources")
+        response = await self._request(project_id, "GET", "/internal/resources")
         return response.json()
 
     async def save_resources(self, project_id: str, resources: list[dict]) -> dict:
@@ -490,8 +467,8 @@ class ProjectServiceManager:
                 return await self._service(project_id).save_resources(resources)
             except ResourceValidationError as exc:
                 return {"error": str(exc), "status_code": 400}
-        response = await self._client(project_id).put(
-            "/internal/resources", json={"resources": resources},
+        response = await self._request(
+            project_id, "PUT", "/internal/resources", json={"resources": resources},
         )
         if response.status_code >= 400:
             return {
@@ -500,25 +477,25 @@ class ProjectServiceManager:
             }
         return response.json()
 
-    async def get_leader_info(self, project_id: str) -> dict:
+    async def get_runtime_info(self, project_id: str) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
-            return await self._service(project_id).get_leader_info()
-        response = await self._client(project_id).get("/internal/leader")
+            return await self._service(project_id).get_runtime_info()
+        response = await self._request(project_id, "GET", "/internal/runtime")
         return response.json()
 
     async def list_tasks(self, project_id: str) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).get_tasks()
-        response = await self._client(project_id).get("/internal/tasks")
+        response = await self._request(project_id, "GET", "/internal/tasks")
         return response.json()
 
     async def get_task_detail(self, project_id: str, task_id: str) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).get_task_detail(task_id)
-        response = await self._client(project_id).get(f"/internal/tasks/{task_id}")
+        response = await self._request(project_id, "GET", f"/internal/tasks/{task_id}")
         data = response.json()
         if response.status_code == 404:
             data.setdefault("status_code", 404)
@@ -528,165 +505,22 @@ class ProjectServiceManager:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).get_activity(**filters)
-        response = await self._client(project_id).get("/internal/activity", params=filters)
+        response = await self._request(project_id, "GET", "/internal/activity", params=filters)
         return response.json()
-
-    async def _profile_payload(self, id_card: Optional[str]) -> Optional[dict]:
-        if not id_card:
-            return None
-        from backend.core.talent_pool import get_talent_pool
-
-        profile = await (await get_talent_pool()).get(id_card)
-        return profile.model_dump(mode="json") if profile else None
-
-    async def team_list(self, project_id: str) -> dict:
-        await self.ensure_started(project_id)
-        if project_id in self._services:
-            return await self._service(project_id).list_team()
-        response = await self._client(project_id).get("/internal/team")
-        return response.json()
-
-    async def team_create_position(
-        self, project_id: str, title: str, responsibility: str, actor: str = "user",
-    ) -> dict:
-        await self.ensure_started(project_id)
-        if project_id in self._services:
-            return await self._service(project_id).create_position(
-                title, responsibility, actor=actor,
-            )
-        response = await self._client(project_id).post(
-            "/internal/team/positions",
-            json={"title": title, "responsibility": responsibility},
-        )
-        return response.json()
-
-    async def team_rename_position(
-        self, project_id: str, position_id: str, title: str,
-    ) -> dict:
-        await self.ensure_started(project_id)
-        if project_id in self._services:
-            if await self._service(project_id).is_leader_position(position_id):
-                return {"success": False, "error": "Leader 岗位不能变更"}
-            ok = await self._service(project_id).rename_position(position_id, title)
-            return {"success": ok, "error": None if ok else "岗位不存在"}
-        response = await self._client(project_id).put(
-            f"/internal/team/positions/{position_id}", json={"title": title}
-        )
-        return response.json()
-
-    async def team_is_leader_position(self, project_id: str, position_id: str) -> bool:
-        team = await self.team_list(project_id)
-        for position in team.get("positions", []):
-            if position["id"] == position_id:
-                return bool(position.get("is_leader"))
-        return False
-
-    async def team_delete_position(
-        self, project_id: str, position_id: str, actor: str = "user",
-    ) -> dict:
-        await self.ensure_started(project_id)
-        if project_id in self._services:
-            return await self._service(project_id).delete_position(
-                position_id, actor=actor,
-            )
-        response = await self._client(project_id).delete(
-            f"/internal/team/positions/{position_id}"
-        )
-        return response.json()
-
-    async def team_assign(
-        self, project_id: str, position_id: str, id_card: Optional[str],
-    ) -> dict:
-        await self.ensure_started(project_id)
-        payload = {
-            "id_card": id_card,
-            "agent_profile": await self._profile_payload(id_card),
-        }
-        if project_id in self._services:
-            return await self._service(project_id).assign_agent(
-                position_id, id_card, payload["agent_profile"],
-            )
-        response = await self._client(project_id).post(
-            f"/internal/team/positions/{position_id}/assign", json=payload,
-        )
-        return response.json()
-
-    async def team_fire(self, project_id: str, position_id: str) -> dict:
-        await self.ensure_started(project_id)
-        if project_id in self._services:
-            return await self._service(project_id).fire_member(position_id)
-        response = await self._client(project_id).post(
-            f"/internal/team/positions/{position_id}/fire"
-        )
-        return response.json()
-
-    async def team_replace(
-        self, project_id: str, position_id: str, id_card: str,
-    ) -> dict:
-        await self.ensure_started(project_id)
-        payload = {
-            "id_card": id_card,
-            "agent_profile": await self._profile_payload(id_card),
-        }
-        if project_id in self._services:
-            return await self._service(project_id).replace_member(
-                position_id, id_card, payload["agent_profile"],
-            )
-        response = await self._client(project_id).post(
-            f"/internal/team/positions/{position_id}/replace", json=payload,
-        )
-        return response.json()
-
-    async def team_confirm(self, project_id: str) -> dict:
-        await self.ensure_started(project_id)
-        if project_id in self._services:
-            return await self._service(project_id).confirm_team()
-        response = await self._client(project_id).post("/internal/team/confirm")
-        return response.json()
-
-    async def export_member(self, project_id: str, id_card: str) -> dict:
-        await self.ensure_started(project_id)
-        if project_id in self._services:
-            return await self._service(project_id).export_member(id_card)
-        response = await self._client(project_id).get(
-            f"/internal/reflux/export/{id_card}"
-        )
-        return response.json()
-
-    async def record_reflux(
-        self, project_id: str, source_id_card: str,
-        created_id_card: str, position_id: str,
-    ) -> None:
-        if project_id in self._services:
-            await self._service(project_id).record_reflux(
-                source_id_card, created_id_card, position_id,
-            )
-            return
-        await self._client(project_id).post(
-            "/internal/reflux/record",
-            json={
-                "source_id_card": source_id_card,
-                "created_id_card": created_id_card,
-                "position_id": position_id,
-            },
-        )
-
-    def team_manager(self, project_id: str):
-        return ContainerPositionManager(self, project_id)
 
     async def get_deliveries(self, project_id: str) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).get_deliveries()
-        response = await self._client(project_id).get("/internal/deliveries")
+        response = await self._request(project_id, "GET", "/internal/deliveries")
         return response.json()
 
     async def get_blackboard_entry(self, project_id: str, entry_id: int) -> Optional[dict]:
         await self.ensure_started(project_id)
         if project_id in self._services:
             return await self._service(project_id).get_blackboard_entry(entry_id)
-        response = await self._client(project_id).get(
-            f"/internal/blackboard/entry/{entry_id}"
+        response = await self._request(
+            project_id, "GET", f"/internal/blackboard/entry/{entry_id}"
         )
         if response.status_code == 404:
             return None
@@ -697,7 +531,7 @@ class ProjectServiceManager:
         if project_id in self._services:
             result = await self._service(project_id).pause()
         else:
-            response = await self._client(project_id).post("/internal/pause")
+            response = await self._request(project_id, "POST", "/internal/pause")
             result = response.json()
         await self._sync_global(project_id)
         return result
@@ -707,20 +541,21 @@ class ProjectServiceManager:
         if project_id in self._services:
             result = await self._service(project_id).resume()
         else:
-            response = await self._client(project_id).post("/internal/resume")
+            response = await self._request(project_id, "POST", "/internal/resume")
             result = response.json()
         await self._sync_global(project_id)
         return result
 
     async def raise_budget(self, project_id: str, new_limit: int) -> dict:
-        info = await self.get_leader_info(project_id)
+        info = await self.get_runtime_info(project_id)
         if new_limit <= info["budget"]["used"]:
             return {"error": "新上限必须大于今日已用次数", "status_code": 400}
         if project_id in self._services:
             result = await self._service(project_id).raise_budget(new_limit)
         else:
-            response = await self._client(project_id).post(
-                "/internal/budget", json={"daily_limit": new_limit}
+            response = await self._request(
+                project_id, "POST", "/internal/budget",
+                json={"daily_limit": new_limit},
             )
             result = response.json()
         await self._sync_global(project_id)
@@ -735,7 +570,7 @@ class ProjectServiceManager:
         if project_id in self._services:
             await self._service(project_id).stop_terminal()
         else:
-            await self._client(project_id).post("/internal/stop")
+            await self._request(project_id, "POST", "/internal/stop")
         await self._sync_global(project_id)
         await self._stop_transport(project_id)
         return {"success": True, "project": await self._global_project(project_id)}
@@ -745,7 +580,7 @@ class ProjectServiceManager:
         if project_id in self._services:
             result = await self._service(project_id).reopen()
         else:
-            response = await self._client(project_id).post("/internal/reopen")
+            response = await self._request(project_id, "POST", "/internal/reopen")
             result = response.json()
         await self._sync_global(project_id)
         return result
@@ -770,11 +605,11 @@ class ProjectServiceManager:
             return
         pm = await get_project_manager()
         await pm.db.execute(
-            "UPDATE projects SET status = ?, leader_status = ?, started = ?, "
+            "UPDATE projects SET status = ?, run_state = ?, started = ?, "
             "updated_at = ? WHERE id = ?",
             (
                 project["status"],
-                project["leader_status"],
+                project["run_state"],
                 project["started"],
                 project["updated_at"],
                 project_id,
@@ -799,73 +634,3 @@ class ProjectServiceManager:
                 print(f"[项目服务] 停止容器失败: {e}")
         pm = await get_project_manager()
         await pm.update_project_started(project_id, False)
-
-
-class ContainerPositionManager:
-    """把 team_routes 的 PositionManager 调用转给项目服务。"""
-
-    def __init__(self, manager: ProjectServiceManager, project_id: str):
-        self.manager = manager
-        self.project_id = project_id
-
-    async def list_positions(self, project_id: str) -> list[dict]:
-        return (await self.manager.team_list(self.project_id))["positions"]
-
-    async def create_position(
-        self, project_id: str, title: str, responsibility: str = "",
-        actor: str = "leader",
-    ) -> dict:
-        return await self.manager.team_create_position(
-            self.project_id, title, responsibility, actor=actor,
-        )
-
-    async def rename_position(self, position_id: str, title: str) -> bool:
-        result = await self.manager.team_rename_position(
-            self.project_id, position_id, title,
-        )
-        return bool(result.get("success"))
-
-    async def is_leader_position(self, position_id: str) -> bool:
-        return await self.manager.team_is_leader_position(
-            self.project_id, position_id,
-        )
-
-    async def delete_position(
-        self, project_id: str, position_id: str, actor: str = "leader",
-    ) -> dict:
-        return await self.manager.team_delete_position(
-            self.project_id, position_id, actor=actor,
-        )
-
-    async def assign_agent(self, position_id: str, id_card: Optional[str]) -> dict:
-        return await self.manager.team_assign(
-            self.project_id, position_id, id_card,
-        )
-
-    async def fire_member(
-        self, project_id: str, position_id: str, actor: str = "leader",
-    ) -> dict:
-        return await self.manager.team_fire(self.project_id, position_id)
-
-    async def replace_member(
-        self, project_id: str, position_id: str, id_card: str,
-        actor: str = "leader",
-    ) -> dict:
-        return await self.manager.team_replace(
-            self.project_id, position_id, id_card,
-        )
-
-    async def get_assigned_agents(self, project_id: str) -> list[dict]:
-        positions = await self.list_positions(project_id)
-        return [
-            {
-                "position_id": position["id"],
-                "title": position["title"],
-                "id_card": position["assigned_agent_card"],
-            }
-            for position in positions
-            if position.get("assigned_agent_card")
-        ]
-
-    async def is_team_ready(self, project_id: str) -> bool:
-        return bool(await self.get_assigned_agents(project_id))

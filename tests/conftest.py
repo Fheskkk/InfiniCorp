@@ -64,7 +64,7 @@ else:
     os.environ["INFINICORP_DISABLE_DOCKER"] = "1"
 # 测试默认使用宿主运行时；容器路径由相关测试显式开启。
 os.environ["INFINICORP_PROJECT_RUNTIME"] = "host"
-# 离线：Leader 轮次不发起真实模型请求，直接走可读兜底回复
+# 离线：协调步骤不发起真实模型请求，直接走可读兜底回复
 os.environ["INFINICORP_DISABLE_LLM"] = "1"
 # 覆盖而非兜底：开发者本机 .env 里的真实 key 不能漏进测试进程
 os.environ["LLM_API_KEY"] = "test-key-must-not-be-used"
@@ -89,7 +89,7 @@ def data_root() -> Path:
 # ─── 2. 应用与客户端 ──────────────────────────────────────
 @pytest.fixture(scope="session")
 async def app():
-    """带 lifespan 的 FastAPI 应用（触发建目录、建表、人才库播种）"""
+    """带 lifespan 的 FastAPI 应用（触发建目录与建表）"""
     from backend.main import app as fastapi_app
     async with fastapi_app.router.lifespan_context(fastapi_app):
         yield fastapi_app
@@ -157,7 +157,7 @@ async def local_project(make_project):
 MODULE_BY_FILE = {
     "test_00_testbed.py": "platform",
     "test_activity_log_ui.py": "ui",
-    "test_agent_runtime.py": "execution",
+    "test_runtime_api.py": "execution",
     "test_blackboard_core.py": "blackboard",
     "test_blackboard_runtime_cutover.py": "blackboard",
     "test_blackboard_task_lifecycle.py": "blackboard",
@@ -165,19 +165,16 @@ MODULE_BY_FILE = {
     "test_chat_file_transfer.py": "chat",
     "test_config.py": "platform",
     "test_container_lifecycle.py": "container",
-    "test_container_team_reflux.py": "team",
-    "test_creator_agent.py": "team",
     "test_data_storage.py": "platform",
-    "test_dynamic_positions_recruiting.py": "team",
     "test_event_context_assembly.py": "execution",
-    "test_execution_growth_finalization.py": "execution",
+    "test_prompt_assembly.py": "execution",
+    "test_prompt_update_finalization.py": "execution",
     "test_company_template.py": "project",
     "test_company_work_delivery.py": "project",
     "test_frontend.py": "ui",
-    "test_knowledge_growth.py": "knowledge",
-    "test_leader_autonomy_loop.py": "execution",
-    "test_leader_bootstrap.py": "project",
-    "test_leader_progress.py": "execution",
+    "test_blackboard_program.py": "execution",
+    "test_project_bootstrap.py": "project",
+    "test_execution_progress.py": "execution",
     "test_model_config.py": "platform",
     "test_model_gateway.py": "platform",
     "test_model_health.py": "platform",
@@ -192,19 +189,12 @@ MODULE_BY_FILE = {
     "test_recovery_matrix.py": "project",
     "test_rest_api.py": "platform",
     "test_sandbox_docker.py": "container",
-    "test_talent_reflux.py": "team",
-    "test_talent_team.py": "team",
     "test_tools.py": "execution",
-    "test_unified_agent_execution.py": "execution",
+    "test_unified_execution.py": "execution",
     "test_user_entry_cutover.py": "project",
     "test_websocket.py": "chat",
-    "test_context_builder.py": "execution",
     "test_llm_client.py": "execution",
-    "test_growth_clone.py": "team",
-    "test_positions.py": "team",
     "test_sandbox_restart.py": "container",
-    "test_talent_pool.py": "team",
-    "test_knowledge_sync.py": "knowledge",
     "test_sandbox_tools.py": "container",
     "test_docker_acceptance.py": "container",
 }

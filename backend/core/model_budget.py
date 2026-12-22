@@ -3,11 +3,11 @@
 口径：
 - 每个项目每天一份计数，日期按服务器本地时区自然日，字段 `YYYY-MM-DD`。
 - 每一次向模型服务发出的请求在**发送前**把当日 used 加 1；重试 / 超时 / 错误 /
- 取消都各计 1 次，工具调用本身不计次。模型网关为兼容上游参数（去掉 temperature 等被拒
- 的可选参数）而在内部多发的请求不另计次，只在学会之前出现，每个请求最多多发 4 次。
+  取消都各计 1 次，工具调用本身不计次。模型网关为兼容上游参数（去掉 temperature 等被拒
+  的可选参数）而在内部多发的请求不另计次，只在学会之前出现，每个请求最多多发 4 次。
 - 发送前 used 已经大于等于 limit 时请求不发送，直接抛 `BudgetExhaustedError`。
 - 当日上限默认 10000，来自启动时读取的环境变量 `INFINICORP_DAILY_CALL_LIMIT`；
- 非法值一律按 10000 处理并打印固定告警。
+  非法值一律按 10000 处理并打印固定告警。
 - 用户可以提高**当日**上限；跨日时 used 归零、limit 回到环境默认值。
 """
 
@@ -77,8 +77,8 @@ def _timestamp(now: Optional[datetime] = None) -> str:
     return (now or datetime.now()).isoformat(timespec="seconds")
 
 
-class LeaderBudget:
-    """单个项目的每日预算存储（项目之间互不影响）。"""
+class ModelBudget:
+    """单个项目的每日模型调用预算（项目之间互不影响）。"""
 
     def __init__(self, db, project_id: str):
         self.db = db
@@ -118,7 +118,6 @@ class LeaderBudget:
         budget = await self.get(now)
         if budget["used"] >= budget["limit"]:
             raise BudgetExhaustedError(budget["date"], budget["used"], budget["limit"])
-        # 原子自增：并发请求不会同时读到同一个 used 再各自 +1
         cursor = await self.db.execute(
             "UPDATE project_budgets SET used = used + 1, updated_at = ? "
             "WHERE project_id = ? AND date = ? AND used < limit_value",
@@ -147,11 +146,7 @@ class LeaderBudget:
         return await self.get(now)
 
     async def rollover_if_new_day(self, now: Optional[datetime] = None) -> Optional[dict]:
-        """跨日时重置当日预算；返回旧 / 新两份记录，没跨日或已处理过返回 None。
-
-        同一天只处理一次：`get()` 可能先建出今天的 0 次记录（GET /leader 先于调度器），
-        用 `rollover_done` 标记避免重复写 reset 活动日志。
-        """
+        """跨日时重置当日预算；返回旧 / 新两份记录，没跨日或已处理过返回 None。"""
         day = _date_of(now)
         today = await self.db.fetch_one(
             "SELECT * FROM project_budgets WHERE project_id = ? AND date = ?",
@@ -176,7 +171,6 @@ class LeaderBudget:
             )
             used_now = 0
         else:
-            # 保留今天已经发生的调用（跨日后、调度 tick 前可能已有请求）
             used_now = int(today["used"])
             await self.db.execute(
                 "UPDATE project_budgets SET limit_value = ?, "
@@ -203,7 +197,7 @@ class BudgetedLLMClient:
     请求不会发到模型服务。
     """
 
-    def __init__(self, inner, budget: LeaderBudget, on_limit=None):
+    def __init__(self, inner, budget: ModelBudget, on_limit=None):
         self._inner = inner
         self._budget = budget
         self._on_limit = on_limit
@@ -283,8 +277,8 @@ class BudgetedLLMClient:
         return result
 
 
-async def get_leader_budget(project_id: str) -> LeaderBudget:
+async def get_model_budget(project_id: str) -> ModelBudget:
     """全局数据库上的项目预算实例。"""
     from ..db.database import get_db
 
-    return LeaderBudget(await get_db(), project_id)
+    return ModelBudget(await get_db(), project_id)

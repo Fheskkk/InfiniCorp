@@ -116,8 +116,8 @@ async def test_rest_still_answers_when_docker_off(client):
     finally:
         await delete_project(client, pid)
 async def test_local_runtime_files_land_on_host(local_runtime):
-    """mode=local 时文件真的落在宿主 data/projects/{pid}/sandbox/ ——无隔离"""
-    rt, _info, sandbox_dir, agent = local_runtime
+    """mode=local 时文件真的落在宿主项目工作区，工具与黑板照常可用"""
+    rt, _info, sandbox_dir = local_runtime
     out = await rt.tool_registry.execute(
         "file_write", {"path": "note.txt", "content": "宿主可见"}, sandbox_dir
     )
@@ -127,10 +127,10 @@ async def test_local_runtime_files_land_on_host(local_runtime):
     # 宿主目录就是 get_project_sandbox_dir 语义下的项目沙箱目录（本项目里被指到 tmp）
     assert sandbox_dir.exists() and sandbox_dir.is_dir()
     # 工具面照常可用（降级只是换了执行后端，没有砍功能）
-    tool_names = set(rt.tool_registry.get_tool_names_for_agent(agent.id))
+    tool_names = set(rt.tool_registry.get_tool_names())
     assert {"file_read", "file_write", "file_list"} <= tool_names
     # 黑板照常用（降级不影响协作）：本地模式的黑板同样是 append-only 条目流
-    entry = await rt.blackboard.write("tasks", "本地模式", "降级不砍协作", source=agent.id)
+    entry = await rt.blackboard.write("tasks", "本地模式", "降级不砍协作", source="model")
     rows = await rt.blackboard.read(block="tasks", key="本地模式")
     assert [r["id"] for r in rows] == [entry["entry_id"]]
     assert rows[0]["project_id"] == rt.project_id
@@ -315,7 +315,7 @@ async def test_full_http_lifecycle_offline(client):
         assert started.status_code == 200, started.text
         body = started.json()
         assert body["success"] is True and body["mode"] == "local"
-        assert [a["position"] for a in body["agents"]] == ["项目 Leader"]
+        assert "agents" not in body
 
         status = await client.get(f"/projects/{pid}/sandbox/status")
         assert set(status.json()) == {"status", "info"}
@@ -348,13 +348,9 @@ class _ExecFakeSandbox:
 
 async def _build_runtime(tmp_path, monkeypatch, *, docker_ok: bool):
     """真实降级（不猴补 start()）：禁 Docker → mode=local；注入假沙箱 → mode=sandbox"""
-    from backend.core.knowledge_store import KnowledgeStore
-    from backend.core.position_manager import PositionManager
     from backend.core.project_manager import ProjectManager
     from backend.core.project_runtime import ProjectRuntime
-    from backend.core.talent_pool import TalentPool
     from backend.db.database import Database
-    import backend.core.project_memory_manager as pmm_mod
 
     db = Database(db_path=tmp_path / "rt.db")
     await db.connect()
@@ -363,24 +359,15 @@ async def _build_runtime(tmp_path, monkeypatch, *, docker_ok: bool):
     sandbox_dir = tmp_path / "host-sandbox"
     monkeypatch.setattr("backend.core.project_runtime.get_project_sandbox_dir",
                         lambda p: sandbox_dir)
-    monkeypatch.setattr(pmm_mod, "get_project_memory_dir", lambda p: tmp_path / "memory")
     monkeypatch.setenv("INFINICORP_DISABLE_DOCKER", "1")
-
-    await db.execute("INSERT INTO projects (id, name, status) VALUES (?, ?, 'draft')",
+    await db.execute("INSERT INTO projects (id, name, status) VALUES (?, ?, 'active')",
                      (pid, "运行时"))
     await db.commit()
-    pool = TalentPool(db)
-    agent = await pool.generate(system_prompt="你是开发", name="开发甲")
-    pos_mgr = PositionManager(db)
-    dev = await pos_mgr.add_position(pid, "开发工程师", "实现")
-    await pos_mgr.assign_agent(dev["id"], agent.id_card)
-
     if docker_ok:
-        # 只把"容器起得来"这一步换掉，其余（注册表选择、mode 判定）走真实代码
         monkeypatch.setattr(sr_mod, "SandboxRuntime", _FakeStartableSandbox)
-    rt = ProjectRuntime(pid, ProjectManager(db), KnowledgeStore(db), broadcast=None)
-    info = await rt.start(await pos_mgr.get_assigned_agents(pid))
-    return db, rt, info, sandbox_dir, agent
+    rt = ProjectRuntime(pid, ProjectManager(db), broadcast=None)
+    info = await rt.start()
+    return db, rt, info, sandbox_dir
 
 class _FakeStartableSandbox:
     """冒充起得来的沙箱：ProjectRuntime 只用到 start() 与构造参数"""
@@ -396,21 +383,23 @@ class _FakeStartableSandbox:
 @pytest.fixture
 async def local_runtime(tmp_path, monkeypatch):
     """降级链路的终点：Docker 被禁 → ProjectRuntime 走 mode=local"""
-    db, rt, info, sandbox_dir, _agent = await _build_runtime(
+    db, rt, info, sandbox_dir = await _build_runtime(
         tmp_path, monkeypatch, docker_ok=False)
     assert rt.mode == "local"
     try:
-        yield rt, info, sandbox_dir, next(iter(rt.agents.values()))
+        yield rt, info, sandbox_dir
     finally:
+        await rt.stop()
         await db.close()
 
 @pytest.fixture
 async def sandbox_runtime(tmp_path, monkeypatch):
     """沙箱模式：注入"能起来的" SandboxRuntime，验证交接与 mode"""
-    db, rt, info, sandbox_dir, _agent = await _build_runtime(
+    db, rt, info, sandbox_dir = await _build_runtime(
         tmp_path, monkeypatch, docker_ok=True)
     assert rt.mode == "sandbox"
     try:
-        yield rt, info, sandbox_dir, next(iter(rt.agents.values()))
+        yield rt, info, sandbox_dir
     finally:
+        await rt.stop()
         await db.close()

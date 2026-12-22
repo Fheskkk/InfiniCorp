@@ -5,10 +5,8 @@ from pathlib import Path
 from typing import Optional
 
 from backend.core.env_flags import DockerUnavailable, docker_disabled
-from backend.core.host_bridge import host_api_url
 from backend.core.model_gateway import (
     GATEWAY_URL,
-    host_bridge_token,
     load_token_secret,
     project_token,
 )
@@ -87,7 +85,7 @@ class ProjectContainerManager:
         return self._create(project_id, project_dir)
 
     def write_runtime_config(self, project_id: str, project_dir: Optional[Path] = None):
-        """把模型网关与宿主受控接口连接信息写到项目目录私有文件。
+        """把模型网关连接信息写到项目目录私有文件。
 
         这些信息不放进容器环境变量，项目内命令和产品进程看不到；只有项目服务
         进程读取该文件。
@@ -99,8 +97,6 @@ class ProjectContainerManager:
             project_id=project_id,
             model_gateway_url=self.model_gateway_url,
             model_gateway_token=project_token(project_id, secret),
-            host_api_url=host_api_url(),
-            host_bridge_token=host_bridge_token(project_id, secret),
         )
 
     def _create(self, project_id: str, project_dir: Path):

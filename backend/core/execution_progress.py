@@ -1,6 +1,6 @@
 """执行进度跟踪与实时广播。
 
-记录一次 Agent 执行的当前阶段、工具步骤与流式回复草稿，并通过项目广播通道
+记录一次模型执行的当前阶段、工具步骤与流式回复草稿，并通过项目广播通道
 推送给前端；所有方法只做内存状态更新与广播，不接触数据库。
 """
 
@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 import time
 from datetime import datetime
 from typing import Optional
+
+from backend.core.reply_format import strip_reply_meta
 
 
 TOOL_LABELS = {
@@ -23,24 +24,11 @@ TOOL_LABELS = {
     "shell_exec": "执行命令",
     "product_service": "管理产品服务",
     "send_file": "发送文件",
-    "task_create": "创建任务",
-    "task_update": "更新任务",
+    "task_publish": "发布任务",
     "task_list": "查看任务",
-    "task_dispatch": "派发任务",
-    "task_correct": "调整任务",
-    "complete_project": "完成项目",
-    "set_leader_state": "更新 Leader 状态",
-    "talent_list": "查看人才库",
-    "creator_request": "请求创造者",
-    "position_create": "创建岗位",
-    "position_delete": "删除岗位",
-    "position_list": "查看岗位",
-    "member_hire": "招聘成员",
-    "member_fire": "解雇成员",
-    "member_replace": "替换成员",
-    "knowledge_search": "检索知识",
-    "learn_skill": "学习技能",
-    "remember": "记录记忆",
+    "task_retry": "重试任务",
+    "complete_project": "结束项目",
+    "set_run_state": "更新运行状态",
     "prompt_update": "更新提示词",
     "bb_read": "读取黑板",
     "bb_write": "写入黑板",
@@ -55,35 +43,21 @@ _TOOL_SUMMARY_FIELDS = {
     "shell_exec": ("command",),
     "product_service": ("action",),
     "send_file": ("path", "note"),
-    "task_create": ("title",),
-    "task_update": ("task_id", "title", "status"),
-    "task_dispatch": ("title", "task_id", "position_id"),
-    "task_correct": ("task_id",),
+    "task_publish": ("title", "prompt_key", "task_type"),
     "task_list": ("status",),
+    "task_retry": ("task_id",),
     "complete_project": ("done",),
-    "set_leader_state": ("state",),
-    "talent_list": ("query", "ability"),
-    "creator_request": ("name", "responsibility", "capabilities"),
-    "position_create": ("title",),
-    "position_delete": ("position_id",),
-    "member_hire": ("position_id", "id_card"),
-    "member_fire": ("position_id",),
-    "member_replace": ("position_id", "id_card"),
-    "knowledge_search": ("query",),
-    "learn_skill": ("name",),
-    "remember": ("content",),
-    "prompt_update": ("reason",),
+    "set_run_state": ("state",),
+    "prompt_update": ("key", "reason"),
     "bb_read": ("block", "key"),
     "bb_write": ("block", "key"),
     "capability_request": ("capabilities", "query"),
 }
 
 _GENERIC_SUMMARY_FIELDS = (
-    "path", "file_path", "command", "title", "query", "position_id",
+    "path", "file_path", "command", "title", "query", "prompt_key",
     "capabilities", "task_id", "block", "key", "name", "state", "action",
 )
-
-_META_MARKER_RE = re.compile(r"```\s*leader-meta")
 
 _STATUS_STAGE = {
     "queued": ("queued", "已收到，排队等待处理"),
@@ -217,24 +191,8 @@ def tool_output_detail(result) -> str:
 
 
 def visible_reply_draft(text: Optional[str]) -> str:
-    """去掉 leader-meta 代码块（含流式输出中未闭合的标记前缀）后的可见回复草稿。"""
-    raw = text or ""
-    match = _META_MARKER_RE.search(raw)
-    if match:
-        raw = raw[: match.start()]
-    # 流式输出可能停在三个反引号或 “leader-m” 这类前缀上，先隐藏掉未完成标记。
-    marker = "leader-meta"
-    search_from = 0
-    while True:
-        index = raw.find("```", search_from)
-        if index < 0:
-            break
-        tail = raw[index + 3:].lstrip()
-        if tail.startswith(marker) or marker.startswith(tail):
-            raw = raw[:index]
-            break
-        search_from = index + 3
-    return raw.rstrip()
+    """去掉 company-meta 代码块（含流式输出中未闭合的标记前缀）后的可见回复草稿。"""
+    return strip_reply_meta(text)
 
 
 def result_failed(result) -> bool:
@@ -278,20 +236,15 @@ class ExecutionProgress:
 
     # ─── 快照构造与广播 ─────────────────────────────
 
-    def _profile_info(self, agent_id: str) -> tuple[str, Optional[str]]:
-        profiles = getattr(self.runtime, "agent_profiles", None) or {}
-        profile = profiles.get(agent_id) if isinstance(profiles, dict) else None
-        if profile is None:
-            return agent_id, None
-        if isinstance(profile, dict):
-            return profile.get("name") or agent_id, profile.get("avatar")
-        return getattr(profile, "name", None) or agent_id, getattr(profile, "avatar", None)
-
     def _build_snapshot(self, record: dict, metadata: Optional[dict]) -> dict:
         meta = metadata if isinstance(metadata, dict) else {}
-        agent_id = str(record.get("agent_id") or "")
-        agent_name, agent_avatar = self._profile_info(agent_id)
         trigger_type = record.get("trigger_type") or ""
+        kind = record.get("kind") or ("task" if trigger_type == "task_ready" else "coordinator")
+        title = (
+            record.get("title")
+            or meta.get("task_title")
+            or ("任务执行" if kind == "task" else "公司处理")
+        )
         status = record.get("status") or "queued"
         stage, stage_text = _STATUS_STAGE.get(status, ("queued", "已收到，排队等待处理"))
         error = record.get("error")
@@ -300,13 +253,12 @@ class ExecutionProgress:
             content = record.get("output_text") or record.get("content") or ""
         return {
             "execution_id": str(record.get("execution_id") or ""),
-            "agent_id": agent_id,
-            "agent_name": agent_name,
-            "agent_avatar": agent_avatar,
+            "kind": kind,
+            "title": title,
             "trigger_type": trigger_type,
             "message_id": meta.get("message_id"),
             "client_message_id": meta.get("client_message_id"),
-            "task_id": meta.get("task_id"),
+            "task_id": meta.get("task_id") or record.get("task_id"),
             "status": status,
             "stage": stage,
             "stage_text": stage_text,
@@ -392,6 +344,13 @@ class ExecutionProgress:
             state = self._build_snapshot(record, metadata or {})
             self._states[execution_id] = state
         return state
+
+    async def update_title(self, execution_id: str, title: str) -> None:
+        state = self._states.get(execution_id)
+        if state is None or not title or state.get("title") == title:
+            return
+        state["title"] = title
+        await self._broadcast_update(execution_id)
 
     async def start_running(self, execution_id: str) -> int:
         state = self._states.get(execution_id)

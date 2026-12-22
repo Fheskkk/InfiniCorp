@@ -1,4 +1,4 @@
-"""公司业务模板：岗位、标准流程、工作请求留存、心跳静默与 ASR 转写脚本。"""
+"""公司业务模板：黑板提示词片段、标准流程、工作请求留存、心跳静默与 ASR 转写脚本。"""
 
 import asyncio
 import json
@@ -14,7 +14,6 @@ import pytest
 
 from blackboard_helpers import (
     FakeHub,
-    LEADER_REPLY,
     install_fake_llm,
     running_project,
     tool_response,
@@ -58,23 +57,27 @@ async def _create_company(client, name: str, template: str, description: str = "
 
 
 @pytest.mark.smoke
-async def test_asr_company_template_seeds_team_playbook_and_script(client, container_runtime):
-    """ 新建 ASR 转写公司后，岗位成员、标准流程和转写脚本自动就位，用户可直接提交音频。"""
+async def test_asr_company_template_seeds_prompts_playbook_and_script(client, container_runtime):
+    """新建 ASR 转写公司后，提示词片段、标准流程和转写脚本自动就位，可直接提交音频。"""
     resp = await _create_company(client, "ASR转写测试", "asr_transcribe")
     assert resp.status_code == 200, resp.text
     created = resp.json()
     pid = created["project"]["id"]
     try:
-        assert created["project"]["description"], "ASR 模板应补默认业务描述"
+        assert created["project"]["description"]
+        assert "leader" not in created
         state = (await client.get(f"/projects/{pid}/state")).json()
-        titles = {item["position"] for item in state["agents"]}
-        assert {"项目 Leader", "转写工程师", "校对质检工程师"} <= titles
-        assert len(state["agents"]) == 3
+        assert "agents" not in state
+        prompt_keys = {entry["key"] for entry in state["blackboard"]["prompts"]["entries"]}
+        assert {
+            "prompt:system", "prompt:company:playbook", "prompt:company:acceptance",
+            "prompt:role:transcribe", "prompt:role:qa", "prompt:coordinator",
+        } <= prompt_keys
 
         workspace = container_runtime.data_root / "projects" / pid / "workspace"
         playbook = workspace / "company" / "PLAYBOOK.md"
         script = workspace / "tools" / "asr_transcribe.py"
-        assert playbook.is_file() and "标准流程" in playbook.read_text(encoding="utf-8")
+        assert playbook.is_file() and "prompt:role:transcribe" in playbook.read_text(encoding="utf-8")
         assert script.is_file() and "ASR_API_KEY" in script.read_text(encoding="utf-8")
 
         store = ProjectStore(pid, data_root=container_runtime.data_root)
@@ -86,16 +89,22 @@ async def test_asr_company_template_seeds_team_playbook_and_script(client, conta
             detail = await board.read_detail(rows[0]["id"])
             profile = json.loads(detail["detail"])
             assert profile["template"] == "asr_transcribe"
-            assert "验收标准" in profile["playbook"]
-            assert len(profile["positions"]) == 2
+            assert "prompt:role:transcribe" in profile["prompt_keys"]
+            assert "positions" not in profile
+            prompt_rows = await board.read(block="prompts", key="prompt:role:transcribe")
+            assert prompt_rows
+            prompt_detail = json.loads(
+                (await board.read_detail(prompt_rows[0]["id"]))["detail"]
+            )
+            assert "转写" in prompt_detail["content"]
         finally:
             await store.close()
     finally:
         await client.delete(f"/projects/{pid}")
 
 
-async def test_custom_company_has_profile_but_no_template_positions(client, container_runtime):
-    """ 自定义公司只写通用公司资料，不自动创建岗位；未知模板返回明确错误。"""
+async def test_custom_company_has_base_prompts_and_no_role_fragments(client, container_runtime):
+    """自定义公司写通用公司流程与基础提示词，不自动添加角色片段；未知模板返回 400。"""
     resp = await _create_company(
         client, "通用公司测试", "custom", "承接用户提交的整理工作",
     )
@@ -103,7 +112,9 @@ async def test_custom_company_has_profile_but_no_template_positions(client, cont
     pid = resp.json()["project"]["id"]
     try:
         state = (await client.get(f"/projects/{pid}/state")).json()
-        assert [item["position"] for item in state["agents"]] == ["项目 Leader"]
+        keys = {entry["key"] for entry in state["blackboard"]["prompts"]["entries"]}
+        assert "prompt:company:playbook" in keys
+        assert not any(key.startswith("prompt:role:") for key in keys)
         bad = await _create_company(client, "未知模板", "not-a-template")
         assert bad.status_code == 400
         assert "未知的公司模板" in bad.json()["detail"]
@@ -112,7 +123,7 @@ async def test_custom_company_has_profile_but_no_template_positions(client, cont
 
 
 async def test_template_company_stays_active_after_delivering_a_job(client, container_runtime, fake_llm):
-    """ 公司交付一项工作后仍保持运行，不能把一次工作交付当成关闭公司。"""
+    """公司交付一项工作后仍保持运行，不能把一次工作交付当成关闭公司。"""
     resp = await _create_company(client, "持续营业测试", "asr_transcribe")
     assert resp.status_code == 200, resp.text
     pid = resp.json()["project"]["id"]
@@ -121,52 +132,49 @@ async def test_template_company_stays_active_after_delivering_a_job(client, cont
             tool_response(("capability_request", {"capabilities": ["complete_project"]})),
             tool_response(("complete_project", {
                 "done": "交付了一项工作", "outputs": ["outputs/a.md"],
-                "unfinished": [], "team": [], "task_stats": {"delivered": 1},
+                "unfinished": [], "task_stats": {"delivered": 1},
             })),
-            LEADER_REPLY,
+            "理解：这次先到这里。\n下一步：等待新工作。\n已安排：无\n需要你决定：无",
         ]
         chat = await client.post(f"/projects/{pid}/chat", json={"content": "这次先到这里"})
         assert chat.status_code == 200, chat.text
         project = (await client.get(f"/projects/{pid}")).json()["project"]
         assert project["status"] == "active"
-        assert project["leader_status"] == "working"
+        assert project["run_state"] == "working"
         entries = await container_runtime.get_activity(pid, type="tool_call")
-        assert any("不能结束项目" in json.dumps(item, ensure_ascii=False)
-                   for item in entries.get("items", []))
+        assert any(
+            "不能结束项目" in json.dumps(item, ensure_ascii=False)
+            for item in entries.get("items", [])
+        )
     finally:
         await client.delete(f"/projects/{pid}")
 
 
-async def test_context_keeps_work_orders_and_injects_company_playbook(tmp_path, fake_llm):
-    """ 公司流程会进入 Leader 与成员上下文；用户的历史请求和附件不会被下一句消息覆盖。"""
-    async with running_project(tmp_path) as service:
-        await service.runtime.blackboard.write(
-            "facts", "company:profile", "公司业务：音频转写",
-            detail=json.dumps({
-                "template": "asr_transcribe",
-                "company_name": "测试公司",
-                "mission": "用户上传音频，公司转写并交付",
-                "playbook": "ASR流程标记-ABC：先转写再质检",
-                "acceptance": ["转写稿存在"],
-            }, ensure_ascii=False),
-            source="system",
+async def test_context_keeps_work_orders_and_injects_company_prompts(tmp_path, fake_llm):
+    """公司流程进入协调与任务步骤的提示词；用户历史请求和附件不会被下一句覆盖。"""
+    async with running_project(tmp_path, template="asr_transcribe") as service:
+        await service.runtime.prompt_store.update(
+            key="prompt:company:playbook",
+            content="ASR流程标记-ABC：先转写再质检",
+            reason="测试用流程标记",
         )
         calls_before = len(fake_llm.calls)
         await service.chat("第一件事：请转写音频A")
-        leader_calls = fake_llm.calls[calls_before:]
-        leader_text = json.dumps(leader_calls[-1]["messages"], ensure_ascii=False)
-        assert "ASR流程标记-ABC" in leader_text
-        assert "第一件事：请转写音频A" in leader_text
+        coord_calls = fake_llm.calls[calls_before:]
+        coord_text = json.dumps(coord_calls[-1]["messages"], ensure_ascii=False)
+        assert "ASR流程标记-ABC" in coord_text
+        assert "第一件事：请转写音频A" in coord_text
 
         upload = service.store.workspace_dir / "uploads" / "sample.wav"
         upload.parent.mkdir(parents=True, exist_ok=True)
         upload.write_bytes(b"RIFF")
-
         await service.chat("", attachments=[{
             "name": "sample.wav", "size": 4, "path": "uploads/sample.wav",
             "mime": "audio/wav",
         }])
-        rows = await service.runtime.blackboard.read(block="facts", key="project:conversation")
+        rows = await service.runtime.blackboard.read(
+            block="facts", key="project:conversation"
+        )
         detail = await service.runtime.blackboard.read_detail(rows[0]["id"])
         state = json.loads(detail["detail"])
         assert [item["content"] for item in state["work_orders"]][-2:] == [
@@ -178,52 +186,45 @@ async def test_context_keeps_work_orders_and_injects_company_playbook(tmp_path, 
         )
         assert state["original_goal"] == "第一件事：请转写音频A"
 
-        # 成员任务上下文也能看到公司流程
-        position = await service.store.db.fetch_one(
-            "SELECT id FROM project_positions WHERE project_id = ? AND title = '开发工程师'",
-            ("project-a",),
-        )
         calls_before = len(fake_llm.calls)
-        published = await service.runtime.execution_engine.blackboard_tasks.publish(
+        published = await service.runtime.program.tasks.publish(
             title="转写任务", description="处理 uploads/sample.wav",
-            position_id=position["id"], source="test",
+            prompt_key="prompt:role:transcribe", source="model",
         )
         task_id = published["task"]["id"]
 
         async def delivered():
-            task = await service.runtime.execution_engine.blackboard_tasks.get(task_id)
+            task = await service.runtime.program.tasks.get(task_id)
             return task if task and task["status"] == "delivered" else None
 
         await wait_for(delivered)
-        member_calls = fake_llm.calls[calls_before:]
-        assert member_calls
-        member_text = json.dumps(member_calls[0]["messages"], ensure_ascii=False)
-        assert "ASR流程标记-ABC" in member_text
-        assert "交付要求" in member_text
+        task_calls = fake_llm.calls[calls_before:]
+        assert task_calls
+        task_text = json.dumps(task_calls[0]["messages"], ensure_ascii=False)
+        assert "ASR流程标记-ABC" in task_text
+        assert "交付要求" in task_text
 
 
-async def test_leader_executions_run_one_at_a_time(tmp_path, fake_llm):
-    """ 同一公司的 Leader 同时只运行一轮，后续触发排队，避免重复判读和重复交付。"""
-    async with running_project(tmp_path, with_member=False) as service:
+async def test_coordinator_executions_run_one_at_a_time(tmp_path, fake_llm):
+    """协调步骤串行：同一公司同时只运行一个协调步骤，后续触发排队等待。"""
+    async with running_project(tmp_path) as service:
         runtime = service.runtime
-        leader_id = runtime.leader_id_card
         gate = asyncio.Event()
         fake_llm.gate = gate
-        first = await runtime.execution_engine.invoke(
-            "user_message", "第一项工作", leader_id, wait=False,
+        first = await runtime.program.invoke(
+            "user_message", "第一项工作", wait=False,
         )
-        second = await runtime.execution_engine.invoke(
-            "user_message", "第二项工作", leader_id, wait=False,
+        second = await runtime.program.invoke(
+            "user_message", "第二项工作", wait=False,
         )
         assert first["queued"] and second["queued"]
 
         async def one_running():
-            return runtime.execution_engine.running_count(leader_id) == 1
+            return runtime.program.running_coordinator_count() == 1
 
         await wait_for(one_running)
         rows = await service.store.db.fetch_all(
-            "SELECT execution_id, status FROM agent_executions WHERE agent_id = ?",
-            (leader_id,),
+            "SELECT execution_id, status FROM work_executions"
         )
         statuses = {row["execution_id"]: row["status"] for row in rows}
         assert statuses[first["execution_id"]] == "running"
@@ -234,8 +235,7 @@ async def test_leader_executions_run_one_at_a_time(tmp_path, fake_llm):
 
         async def both_done():
             rows = await service.store.db.fetch_all(
-                "SELECT execution_id, status FROM agent_executions WHERE agent_id = ?",
-                (leader_id,),
+                "SELECT execution_id, status FROM work_executions"
             )
             return all(row["status"] == "succeeded" for row in rows)
 
@@ -243,7 +243,7 @@ async def test_leader_executions_run_one_at_a_time(tmp_path, fake_llm):
 
 
 async def test_heartbeat_skips_busy_project_and_does_not_post_to_chat(tmp_path, fake_llm):
-    """ 有执行在跑时心跳不启动；空闲心跳只在活动日志留记录，不往用户聊天里发消息。"""
+    """有执行在跑时心跳不启动；空闲心跳只在活动日志留记录，不往聊天里发消息。"""
     async with running_project(tmp_path) as service:
         runtime = service.runtime
         gate = asyncio.Event()
@@ -254,12 +254,11 @@ async def test_heartbeat_skips_busy_project_and_does_not_post_to_chat(tmp_path, 
             return len(fake_llm.calls) > 0
 
         await wait_for(started)
-
         runtime.heartbeat_seconds = 0.01
         runtime._last_activity_at = datetime.now() - timedelta(seconds=1)
         assert (await runtime.tick())["heartbeat"] is False
         rows = await service.store.db.fetch_all(
-            "SELECT * FROM agent_executions WHERE trigger_type = 'heartbeat'"
+            "SELECT * FROM work_executions WHERE trigger_type = 'heartbeat'"
         )
         assert rows == []
 
@@ -273,7 +272,7 @@ async def test_heartbeat_skips_busy_project_and_does_not_post_to_chat(tmp_path, 
         assert result["heartbeat"] is True
         assert len(service.runtime.get_chat_history()) == history_before
         entries = await service.store.db.fetch_all(
-            "SELECT * FROM activity_log WHERE project_id = ? AND type = 'leader_decision'",
+            "SELECT * FROM activity_log WHERE project_id = ? AND type = 'program_decision'",
             ("project-a",),
         )
         assert any(
@@ -281,13 +280,13 @@ async def test_heartbeat_skips_busy_project_and_does_not_post_to_chat(tmp_path, 
             for row in entries
         )
         rows = await service.store.db.fetch_all(
-            "SELECT * FROM agent_executions WHERE trigger_type = 'heartbeat'"
+            "SELECT * FROM work_executions WHERE trigger_type = 'heartbeat'"
         )
         assert len(rows) == 1 and rows[0]["status"] == "succeeded"
 
 
 def test_asr_transcribe_script_speaks_dashscope_sync_protocol(tmp_path):
-    """ ASR 转写脚本能调用 DashScope 同步接口并产出 Markdown 转写稿与分段 JSON。"""
+    """ASR 转写脚本能调用 DashScope 同步接口并产出 Markdown 转写稿与分段 JSON。"""
     received = {}
 
     class Handler(BaseHTTPRequestHandler):

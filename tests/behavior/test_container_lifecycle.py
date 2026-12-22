@@ -69,7 +69,7 @@ def fake_docker():
 @pytest.fixture
 async def project_dir(tmp_path):
     store = ProjectStore("project-a", data_root=tmp_path)
-    await store.initialize(name="项目甲", leader_id_card="123456789012345678")
+    await store.initialize(name="项目甲")
     await store.close()
     return tmp_path / "projects" / "project-a"
 
@@ -153,7 +153,7 @@ async def test_stop_remove_recreate_keep_project_data(fake_docker, project_dir):
 async def test_environment_has_project_identity_and_no_global_secret(
     fake_docker, project_dir, monkeypatch
 ):
-    """容器环境只保留项目身份，不暴露模型网关/宿主接口地址与令牌；连接信息写入私有运行时配置"""
+    """容器环境只保留项目身份，不暴露模型网关地址与令牌；连接信息写入私有运行时配置"""
     monkeypatch.setenv("INFINICORP_PROJECT_IMAGE", "infinicorp/project:test")
     monkeypatch.setenv("LLM_API_KEY", "host-secret")
     monkeypatch.setenv("LLM_MODEL", "host-model")
@@ -164,11 +164,7 @@ async def test_environment_has_project_identity_and_no_global_secret(
     await manager.ensure("project-a")
     run = fake_docker.containers.created[0]
     assert run["image"] == "infinicorp/project:test"
-    from backend.core.model_gateway import (
-        host_bridge_token,
-        load_token_secret,
-        project_token,
-    )
+    from backend.core.model_gateway import load_token_secret, project_token
     from backend.core.runtime_config import (
         RUNTIME_CONFIG_FILENAME,
         load_runtime_config,
@@ -188,10 +184,8 @@ async def test_environment_has_project_identity_and_no_global_secret(
     assert runtime["project_id"] == "project-a"
     assert runtime["model_gateway_url"] == "http://host.docker.internal:8890/v1"
     assert runtime["model_gateway_token"] == project_token("project-a", secret)
-    assert runtime["host_api_url"] == "http://host.docker.internal:8800"
-    assert runtime["host_bridge_token"] == host_bridge_token("project-a", secret)
     assert runtime["model_alias"] == "default"
-    assert runtime["model_gateway_token"] != runtime["host_bridge_token"]
+    assert "host_bridge_token" not in runtime and "host_api_url" not in runtime
     assert "host-secret" not in runtime_path.read_text(encoding="utf-8")
 
 async def test_container_runs_as_host_user(fake_docker, project_dir):

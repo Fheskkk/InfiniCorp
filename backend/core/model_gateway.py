@@ -1,4 +1,4 @@
-"""项目模型网关：令牌鉴权、项目预算计数与上游转发。
+"""项目模型网关：项目令牌鉴权与上游转发。
 
 项目容器只持有自己的网关地址与项目令牌；宿主全局模型密钥只在宿主进程内使用。
 网关是独立 FastAPI 应用，不挂载到用户 REST 路由表。
@@ -16,7 +16,6 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from backend.core import model_health
-from backend.core.leader_budget import BudgetExhaustedError, LeaderBudget
 from backend.core.model_config import (
     ModelConfigError,
     load_config as load_model_config,
@@ -50,13 +49,6 @@ def project_token(project_id: str, secret: bytes) -> str:
     return hmac.new(secret, project_id.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def host_bridge_token(project_id: str, secret: bytes) -> str:
-    """项目宿主桥令牌；与模型网关令牌分开，不能互相替代。"""
-    return hmac.new(
-        secret, f"host:{project_id}".encode("utf-8"), hashlib.sha256
-    ).hexdigest()
-
-
 def _error(
     status: int, message: str, error_type: str, headers: Optional[dict] = None,
 ) -> JSONResponse:
@@ -68,7 +60,7 @@ def _error(
 
 
 def _redact(content: bytes, secrets) -> bytes:
-    """错误响应转给项目容器之前，去掉里面回显的宿主 API 密钥（容器内的智能体不该看到它）。"""
+    """错误响应转给项目容器之前，去掉里面回显的宿主 API 密钥（项目容器内的模型调用不该看到它）。"""
     for secret in secrets:
         if secret and len(secret) >= 6:
             content = content.replace(secret.encode("utf-8"), b"***")
@@ -141,17 +133,6 @@ def create_model_gateway_app(
         except ModelConfigError as e:
             return _error(400, str(e), "model_not_configured")
 
-        budget = LeaderBudget(database, project_id)
-        try:
-            await budget.try_consume()
-        except BudgetExhaustedError as e:
-            return _error(
-                429,
-                f"今日模型调用次数已达上限（{e.used}/{e.limit}）",
-                "budget_exhausted",
-                headers={"x-should-retry": "false"},
-            )
-
         payload = dict(body)
         payload["model"] = resolved.model.model
         headers = {"Content-Type": "application/json"}
@@ -220,7 +201,7 @@ def create_model_gateway_app(
                 project_id=project_id, data_root=health_root,
             )
             return _error(
-                502, "API 密钥里含有无法发送的字符，请在「智能体模型」里重新填写",
+                502, "API 密钥里含有无法发送的字符，请在「模型配置」里重新填写",
                 "invalid_api_key", headers={"x-should-retry": "false"},
             )
         except httpx.HTTPError as e:

@@ -1,4 +1,4 @@
-"""项目容器运行时私有配置：模型网关与宿主受控接口的连接信息。
+"""项目容器运行时私有配置：模型网关连接信息。
 
 宿主把这份配置写在项目目录下（容器挂载点内、但不在工作区目录里），供项目服务
 进程读取；它不进入容器环境变量，也不传给 shell_exec 和产品进程。
@@ -18,12 +18,11 @@ RUNTIME_CONFIG_FILENAME = ".infinicorp-runtime.json"
 RUNTIME_CONFIG_ENV = "INFINICORP_RUNTIME_CONFIG"
 CONTAINER_PROJECT_DIR = Path("/infinicorp")
 
-# 平台模型和宿主内部接口的环境变量不向容器内命令/产品继承。
+# 平台模型环境变量不向容器内命令/产品继承。
 PLATFORM_ENV_KEYS = frozenset({
     "LLM_API_BASE",
     "LLM_API_KEY",
     "LLM_MODEL",
-    "INFINICORP_HOST_API",
     "INFINICORP_RUNTIME_CONFIG",
     "INFINICORP_CONFIG_PATH",
 })
@@ -33,8 +32,6 @@ _REQUIRED_FIELDS = (
     "model_gateway_url",
     "model_gateway_token",
     "model_alias",
-    "host_api_url",
-    "host_bridge_token",
 )
 
 
@@ -57,8 +54,6 @@ def write_runtime_config(
     model_gateway_url: str,
     model_gateway_token: str,
     model_alias: str = DEFAULT_MODEL_ALIAS,
-    host_api_url: str,
-    host_bridge_token: str,
 ) -> Path:
     """原子写入项目运行时配置；文件权限 0600，目录保持 0700。"""
     directory = Path(project_dir)
@@ -76,8 +71,6 @@ def write_runtime_config(
         "model_gateway_url": model_gateway_url,
         "model_gateway_token": model_gateway_token,
         "model_alias": model_alias or DEFAULT_MODEL_ALIAS,
-        "host_api_url": host_api_url,
-        "host_bridge_token": host_bridge_token,
     }
     target = directory / RUNTIME_CONFIG_FILENAME
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"

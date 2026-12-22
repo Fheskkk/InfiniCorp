@@ -93,21 +93,30 @@ async def test_init_tables_creates_current_schema_idempotently(tmp_path):
     db = dm.Database(path)
     await db.init_tables()
     tables = await table_names(db)
-    assert "blackboard_snapshots" not in tables, "不创建黑板快照表"
+    expected_tables = {
+        "projects", "conversations", "blackboard_entries", "activity_log",
+        "work_executions", "runtime_events", "project_budgets",
+        "project_resources", "tool_calls",
+    }
+    assert expected_tables <= set(tables), tables
+    for removed in ("agents", "project_positions", "tasks", "task_attempts",
+                    "agent_executions", "skills", "memories", "agent_prompt_versions"):
+        assert removed not in tables, removed
     expected_columns = {
-        "skills": {"project_id", "version", "source_execution_id", "base_version", "status"},
-        "memories": {"project_id"},
-        "projects": {"started", "leader_id_card", "leader_status", "runtime_mode"},
-        "agents": {"is_leader", "is_creator", "is_creator_generated", "responsibilities"},
-        "project_positions": {"responsibility", "is_leader"},
+        "projects": {"started", "runtime_mode", "run_state"},
+        "work_executions": {"kind", "trigger_type", "trigger_event_id", "task_id", "status"},
         "project_budgets": {"rollover_done"},
-        "activity_log": {"actor"},
-        "tasks": {"position_id", "failure_count"},
-        "blackboard_entries": {"visibility", "owner_agent_id"},
+        "activity_log": {"actor", "task_id"},
+        "blackboard_entries": {"visibility", "source", "key", "detail"},
+        "tool_calls": {"execution_id", "tool_name"},
     }
     for table, columns in expected_columns.items():
         cols = {c["name"] for c in await db.fetch_all(f"PRAGMA table_info({table})")}
         assert columns <= cols, (table, cols)
+    for table, absent in (("projects", "leader_id_card"), ("activity_log", "agent_id"),
+                          ("blackboard_entries", "owner_agent_id"), ("conversations", "agent_id")):
+        cols = {c["name"] for c in await db.fetch_all(f"PRAGMA table_info({table})")}
+        assert absent not in cols, (table, absent)
     before = len(await db.fetch_all("SELECT 1 FROM sqlite_master"))
     await db.init_tables()
     assert len(await db.fetch_all("SELECT 1 FROM sqlite_master")) == before

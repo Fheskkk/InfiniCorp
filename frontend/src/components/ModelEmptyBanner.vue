@@ -5,9 +5,9 @@ const emit = defineEmits<{ 'open-config': [] }>()
 
 <template>
   <div class="model-empty-banner">
-    <span v-if="error">智能体模型配置读取失败：{{ error }}</span>
-    <span v-else>尚未配置智能体模型：请先添加一个模型渠道，并至少添加一个模型。</span>
-    <button @click="emit('open-config')">前往智能体模型</button>
+    <span v-if="error">模型配置读取失败：{{ error }}</span>
+    <span v-else>尚未配置模型：请先添加一个模型渠道，并至少添加一个模型。</span>
+    <button @click="emit('open-config')">前往模型配置</button>
   </div>
 </template>
 

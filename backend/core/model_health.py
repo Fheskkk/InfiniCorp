@@ -32,33 +32,33 @@ HEALTH_FILENAME = "model_health.json"
 CATEGORIES: dict[str, dict[str, Any]] = {
     "quota_exhausted": {
         "title": "模型额度已用完",
-        "advice": "请到模型服务商处充值或调高限额，也可以在「智能体模型」里换一个可用的渠道或密钥。",
+        "advice": "请到模型服务商处充值或调高限额，也可以在「模型配置」里换一个可用的渠道或密钥。",
         "action_required": True,
     },
     "model_unavailable": {
         "title": "当前模型不可用",
         "advice": (
             "模型可能已下架、模型名或接口地址有误，或这个密钥无权使用它。"
-            "请在「智能体模型」里检查渠道和模型。"
+            "请在「模型配置」里检查渠道和模型。"
         ),
         "action_required": True,
     },
     "auth_failed": {
         "title": "API 密钥无效或没有权限",
-        "advice": "请在「智能体模型」里检查并更新这个渠道的密钥。",
+        "advice": "请在「模型配置」里检查并更新这个渠道的密钥。",
         "action_required": True,
     },
     "request_unsupported": {
         "title": "模型不接受当前的调用参数",
         "advice": (
             "这个模型和平台的调用方式不兼容（上游的说明见下）。"
-            "请在「智能体模型」里换一个模型，或联系开发者适配。"
+            "请在「模型配置」里换一个模型，或联系开发者适配。"
         ),
         "action_required": True,
     },
     "request_rejected": {
         "title": "模型拒绝了请求",
-        "advice": "上游连续拒绝了请求（上游的说明见下）。请检查「智能体模型」里的渠道和模型是否填对。",
+        "advice": "上游连续拒绝了请求（上游的说明见下）。请检查「模型配置」里的渠道和模型是否填对。",
         "action_required": False,
     },
     "rate_limited": {
@@ -78,7 +78,7 @@ TRANSIENT_VISIBLE_SECONDS = 120
 DETAIL_LIMIT = 400
 PROBE_TIMEOUT_SECONDS = 20.0
 
-KEY_PROBLEM_DETAIL = "API 密钥里含有无法发送的字符（例如中文标点或换行），请在「智能体模型」里重新填写密钥"
+KEY_PROBLEM_DETAIL = "API 密钥里含有无法发送的字符（例如中文标点或换行），请在「模型配置」里重新填写密钥"
 
 # 「重新检测」调用上游用的传输层；测试注入假上游，生产保持 None。
 PROBE_TRANSPORT: Optional[httpx.AsyncBaseTransport] = None
@@ -422,7 +422,7 @@ async def probe(
         resolved = resolve_model(load_config(config_path), None)
     except ModelConfigError as exc:
         # 没有可检测的模型：旧的失败记录对应的渠道已经不在了，清掉；
-        # “尚未配置智能体模型”由页面上另一条提示负责。
+        # “尚未配置模型”由页面上另一条提示负责。
         reset(data_root)
         return {**snapshot(data_root), "checked": False, "error": str(exc)}
     api_key = resolved.channel.api_key

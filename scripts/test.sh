@@ -13,7 +13,7 @@
 #   scripts/test.sh static                 # 后端编译 + Python lint/类型检查 + 前端 lint/类型检查/构建
 #   scripts/test.sh list                   # 列出会收集到的测试
 #
-# 模块名：project team blackboard execution container chat knowledge platform ui
+# 模块名：project blackboard execution container chat platform ui
 #
 # 先进入项目使用的 Python 3.11 环境（如 conda 环境 infinicorp）。
 # ============================================================================
@@ -67,15 +67,15 @@ case "$mode" in
     name="${1:-}"
     if [[ -z "$name" ]]; then
       echo "用法：scripts/test.sh module <模块名>" >&2
-      echo "模块名：project team blackboard execution container chat knowledge platform ui" >&2
+      echo "模块名：project blackboard execution container chat platform ui" >&2
       exit 2
     fi
     shift
     case "$name" in
-      project|team|blackboard|execution|container|chat|knowledge|platform|ui) ;;
+      project|blackboard|execution|container|chat|platform|ui) ;;
       *)
         echo "未知模块：$name" >&2
-        echo "可用模块：project team blackboard execution container chat knowledge platform ui" >&2
+        echo "可用模块：project blackboard execution container chat platform ui" >&2
         exit 2
         ;;
     esac

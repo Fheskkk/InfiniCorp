@@ -18,18 +18,6 @@ async function req(path: string, options: RequestInit = {}) {
   return res.json()
 }
 
-// ─── 人才库 ───────────────────────────────────────────────
-export const talentApi = {
-  list: () => req('/talent'),
-  get: (idCard: string) => req(`/talent/${idCard}`),
-  generate: (payload: any) => req('/talent', { method: 'POST', body: JSON.stringify(payload) }),
-  update: (idCard: string, payload: any) =>
-    req(`/talent/${idCard}`, { method: 'PUT', body: JSON.stringify(payload) }),
-  clone: (idCard: string, payload: any = {}) =>
-    req(`/talent/${idCard}/clone`, { method: 'POST', body: JSON.stringify(payload) }),
-  remove: (idCard: string) => req(`/talent/${idCard}`, { method: 'DELETE' }),
-}
-
 // ─── 模型配置 ─────────────────────────────────────────────
 export interface ModelEntryData {
   id: string
@@ -118,7 +106,7 @@ export interface ProjectProduct {
   error: string | null
 }
 
-// 产品对用户的完整访问地址由平台根据当前浏览器地址生成，不交给智能体转告。
+// 产品对用户的完整访问地址由平台根据当前浏览器地址生成，不交给模型转告。
 export const productApi = {
   get: (projectId: string) =>
     req(`/projects/${projectId}/product`) as Promise<{ product: ProjectProduct }>,
@@ -141,7 +129,7 @@ export const projectResourceApi = {
     }) as Promise<{ resources: ProjectResourceRow[] }>,
 }
 
-// ─── 项目 Leader ───────────────────────────────────────────
+// ─── 公司运行状态、任务与预算 ────────────────────────────────
 export interface RetryExecutionResult {
   success: boolean
   execution_id: string
@@ -149,44 +137,25 @@ export interface RetryExecutionResult {
   already_active?: boolean
 }
 
-export const leaderApi = {
-  get: (projectId: string) => req(`/projects/${projectId}/leader`),
+export const runtimeApi = {
+  get: (projectId: string) => req(`/projects/${projectId}/runtime`),
   reopen: (projectId: string) =>
-    req(`/projects/${projectId}/leader/reopen`, { method: 'POST' }),
-  tasks: (projectId: string) => req(`/projects/${projectId}/leader/tasks`),
+    req(`/projects/${projectId}/runtime/reopen`, { method: 'POST' }),
+  tasks: (projectId: string) => req(`/projects/${projectId}/tasks`),
+  taskDetail: (projectId: string, taskId: string) =>
+    req(`/projects/${projectId}/tasks/${taskId}`),
   pause: (projectId: string) =>
-    req(`/projects/${projectId}/leader/pause`, { method: 'POST' }),
+    req(`/projects/${projectId}/runtime/pause`, { method: 'POST' }),
   resume: (projectId: string) =>
-    req(`/projects/${projectId}/leader/resume`, { method: 'POST' }),
+    req(`/projects/${projectId}/runtime/resume`, { method: 'POST' }),
   stop: (projectId: string) =>
-    req(`/projects/${projectId}/leader/stop`, { method: 'POST' }),
+    req(`/projects/${projectId}/runtime/stop`, { method: 'POST' }),
   raiseBudget: (projectId: string, dailyLimit: number) =>
-    req(`/projects/${projectId}/leader/budget`, {
+    req(`/projects/${projectId}/runtime/budget`, {
       method: 'PUT', body: JSON.stringify({ daily_limit: dailyLimit }),
     }),
   retryExecution: (projectId: string, executionId: string): Promise<RetryExecutionResult> =>
     req(`/projects/${projectId}/executions/${executionId}/retry`, { method: 'POST' }),
-}
-
-// ─── 岗位安排（界面不再使用；保留给服务端与后续能力）──────────
-export const teamApi = {
-  list: (projectId: string) => req(`/projects/${projectId}/team`),
-  addPosition: (projectId: string, title: string) =>
-    req(`/projects/${projectId}/team/positions`, { method: 'POST', body: JSON.stringify({ title }) }),
-  renamePosition: (projectId: string, posId: string, title: string) =>
-    req(`/projects/${projectId}/team/positions/${posId}`, { method: 'PUT', body: JSON.stringify({ title }) }),
-  removePosition: (projectId: string, posId: string) =>
-    req(`/projects/${projectId}/team/positions/${posId}`, { method: 'DELETE' }),
-  assign: (projectId: string, posId: string, idCard: string | null) =>
-    req(`/projects/${projectId}/team/positions/${posId}/assign`, {
-      method: 'POST', body: JSON.stringify({ id_card: idCard }),
-    }),
-  confirm: (projectId: string) =>
-    req(`/projects/${projectId}/team/confirm`, { method: 'POST' }),
-  cloneOut: (projectId: string, idCard: string, newName?: string) =>
-    req(`/projects/${projectId}/team/clone-out`, {
-      method: 'POST', body: JSON.stringify({ id_card: idCard, new_name: newName }),
-    }),
 }
 
 // ─── 活动日志 ─────────────────────────────────────────────
@@ -199,12 +168,6 @@ export const activityApi = {
     const query = params.toString()
     return req(`/projects/${projectId}/activity${query ? `?${query}` : ''}`)
   },
-}
-
-// ─── 回流 ──────────────────────────────────────────────────
-export const refluxApi = {
-  create: (projectId: string, idCard: string) =>
-    req(`/projects/${projectId}/agents/${idCard}/reflux`, { method: 'POST' }),
 }
 
 // ─── 黑板 ─────────────────────────────────────────────────
@@ -244,8 +207,4 @@ export function fileUrl(projectId: string, path: string) {
 export const chatApi = {
   group: (projectId: string, content: string) =>
     req(`/projects/${projectId}/chat`, { method: 'POST', body: JSON.stringify({ content }) }),
-  direct: (projectId: string, idCard: string, content: string) =>
-    req(`/projects/${projectId}/agents/${idCard}/chat`, {
-      method: 'POST', body: JSON.stringify({ content }),
-    }),
 }

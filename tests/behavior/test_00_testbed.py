@@ -1,7 +1,7 @@
 """测试床自检 —— 保证测试基础设施的隔离前提成立。
 
 数据落在临时目录、Docker 被显式禁用、LLM 凭据是假的；lifespan 启动后
-人才库完成播种。这些是其余用例可信的前提。
+完成建表与数据目录初始化。这些是其余用例可信的前提。
 """
 import os
 
@@ -53,12 +53,14 @@ def test_model_config_is_isolated_temporary_file():
 
 
 @pytest.mark.smoke
-async def test_app_lifespan_seeds_talent_pool(client):
-    """lifespan 已执行 —— 建表 + 人才库播种（模板数量由 agent_templates 决定）"""
-    from backend.core.agent_templates import AGENT_TEMPLATES
+async def test_app_lifespan_initializes_tables_and_routes(client):
+    """lifespan 已执行 —— 建表完成、项目列表接口可用、已移除智能体相关路由"""
+    resp = await client.get("/projects")
+    assert resp.status_code == 200, resp.text
+    assert "projects" in resp.json()
+    from backend.main import app as fastapi_app
 
-    resp = await client.get("/talent")
-    assert resp.status_code == 200
-    agents = resp.json()["agents"]
-    seeded = [a for a in agents if a["origin"] == "template"]
-    assert len(seeded) == len(AGENT_TEMPLATES), "模板播种的 10 位成员都在默认可招聘列表里"
+    paths = set(fastapi_app.openapi()["paths"])
+    assert any(path.startswith("/api/projects/{project_id}/runtime") for path in paths)
+    assert not any("/talent" in path or "/team" in path or "/agents" in path
+                   or "/leader" in path for path in paths)

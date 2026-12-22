@@ -1,4 +1,4 @@
-"""项目专属持久存储：目录、单项目数据库、档案快照与内部日志。"""
+"""项目专属持久存储：目录、单项目数据库与内部日志。"""
 
 import json
 import re
@@ -8,7 +8,6 @@ from typing import Optional
 
 from backend.db.database import DATA_ROOT
 from backend.db.project_database import ProjectDatabase
-from backend.models.agent_profile import AgentProfile
 
 _PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -26,7 +25,6 @@ class ProjectStore:
             raise ValueError("project_id 只能包含字母、数字、下划线与连字符（1~64 位）")
         self.project_id = project_id
         self.data_root = Path(data_root) if data_root is not None else DATA_ROOT
-        # 容器内项目目录直接挂到固定挂载点，不再拼接 data_root/projects/project_id。
         self.project_dir = (
             Path(project_dir)
             if project_dir is not None
@@ -34,7 +32,6 @@ class ProjectStore:
         )
         self.db_path = self.project_dir / "project.db"
         self.workspace_dir = self.project_dir / "workspace"
-        self.memory_dir = self.project_dir / "project_memory"
         self.logs_dir = self.project_dir / "logs"
         self.manifest_path = self.project_dir / "manifest.json"
         self.db: Optional[ProjectDatabase] = None
@@ -56,13 +53,7 @@ class ProjectStore:
             self.db = ProjectDatabase(self.db_path, read_only=True)
             await self.db.connect()
             return self
-
-        for directory in (
-            self.project_dir,
-            self.workspace_dir,
-            self.memory_dir,
-            self.logs_dir,
-        ):
+        for directory in (self.project_dir, self.workspace_dir, self.logs_dir):
             directory.mkdir(parents=True, exist_ok=True)
         self.db = ProjectDatabase(self.db_path)
         await self.db.init_tables()
@@ -73,9 +64,8 @@ class ProjectStore:
         *,
         name: str,
         description: str = "",
-        leader_id_card: Optional[str] = None,
         status: str = "active",
-        leader_status: str = "working",
+        run_state: str = "working",
         started: bool = False,
         runtime_mode: str = "container",
         created_at: Optional[str] = None,
@@ -90,9 +80,9 @@ class ProjectStore:
         await db.execute(
             """
             INSERT OR IGNORE INTO projects
-            (id, name, description, status, started, leader_id_card, leader_status,
-             runtime_mode, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, name, description, status, started, runtime_mode, run_state,
+             created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 self.project_id,
@@ -100,9 +90,8 @@ class ProjectStore:
                 description or "",
                 status,
                 1 if started else 0,
-                leader_id_card,
-                leader_status,
                 runtime_mode,
+                run_state,
                 created,
                 updated,
             ),
@@ -112,7 +101,6 @@ class ProjectStore:
         manifest = {
             "project_id": self.project_id,
             "name": project["name"],
-            "leader_id_card": project["leader_id_card"],
             "created_at": project["created_at"],
         }
         temporary = self.project_dir / ".manifest.json.tmp"
@@ -127,15 +115,6 @@ class ProjectStore:
         return await self._require_db().fetch_one(
             "SELECT * FROM projects WHERE id = ?", (self.project_id,)
         )
-
-    async def save_agent_snapshot(self, profile: AgentProfile) -> None:
-        """保存项目内档案快照，保留档案自身时间戳，不改写全局人才库。"""
-        await save_agent_snapshot(self._require_db(), profile)
-
-    async def get_agent_snapshot(self, id_card: str) -> Optional[AgentProfile]:
-        from backend.core.talent_pool import TalentPool
-
-        return await TalentPool(self._require_db()).get(id_card)
 
     def append_runtime_log(self, message: str) -> Path:
         """追加项目运行时日志；项目日志不依赖宿主通用日志文件。"""
@@ -154,38 +133,3 @@ class ProjectStore:
         if self.db is not None:
             await self.db.close()
             self.db = None
-
-
-async def save_agent_snapshot(db, profile: AgentProfile) -> None:
-    """把档案快照写入指定的项目库（容器内 Leader 招聘时也复用这一处）。"""
-    now = datetime.now().isoformat()
-    created_at = profile.created_at.isoformat() if profile.created_at else now
-    updated_at = profile.updated_at.isoformat() if profile.updated_at else created_at
-    await db.execute(
-        """
-        INSERT OR REPLACE INTO agents
-        (id_card, name, name_lang, avatar, system_prompt, recommended_model,
-         card_front, card_back, resume, origin, responsibilities,
-         is_leader, is_creator, is_creator_generated, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            profile.id_card,
-            profile.name,
-            profile.name_lang,
-            profile.avatar,
-            profile.system_prompt,
-            profile.recommended_model,
-            json.dumps(profile.card_front.model_dump(), ensure_ascii=False),
-            json.dumps(profile.card_back.model_dump(), ensure_ascii=False),
-            json.dumps(profile.resume.model_dump(), ensure_ascii=False),
-            profile.origin,
-            json.dumps(profile.responsibilities, ensure_ascii=False),
-            int(profile.is_leader),
-            int(profile.is_creator),
-            int(profile.is_creator_generated),
-            created_at,
-            updated_at,
-        ),
-    )
-    await db.commit()

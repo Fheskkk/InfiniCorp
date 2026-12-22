@@ -21,10 +21,15 @@ async def new_bb(db, project_id: str | None = None) -> Blackboard:
 # ─── 六个 block ────────────────────────────────────
 
 def test_block_inventory():
-    """恰好 6 个 block，id / 标题 / 图标顺序固定"""
-    assert BLOCK_IDS == ("tasks", "facts", "artifacts", "failures", "claims", "delivery")
+    """恰好 8 个 block，id / 标题 / 图标顺序固定"""
+    assert BLOCK_IDS == (
+        "prompts", "tasks", "outputs", "facts",
+        "artifacts", "failures", "claims", "delivery",
+    )
     assert list(BLOCKS) == list(BLOCK_IDS)
+    assert BLOCKS["prompts"] == {"title": "提示词", "icon": "📝"}
     assert BLOCKS["tasks"] == {"title": "任务", "icon": "📌"}
+    assert BLOCKS["outputs"] == {"title": "模型输出", "icon": "💬"}
     assert BLOCKS["delivery"] == {"title": "交付", "icon": "✅"}
     for bid, meta in BLOCKS.items():
         assert set(meta) == {"title", "icon"}, bid
@@ -34,7 +39,7 @@ def test_block_inventory():
 async def test_write_returns_id_and_entry(db):
     """write 返回 {"entry_id", "entry"}，行落库 status=active"""
     bb = await new_bb(db)
-    r = await bb.write("tasks", "T1", "摘要", detail="正文", source="agent-1")
+    r = await bb.write("tasks", "T1", "摘要", detail="正文", source="model")
     assert set(r) == {"entry_id", "entry"}
     assert isinstance(r["entry_id"], int)
     assert r["entry"]["status"] == "active"
@@ -48,10 +53,10 @@ async def test_write_returns_id_and_entry(db):
 # ─── entry 元数据不含 detail ────────────────────────
 
 async def test_meta_columns_exclude_detail(db):
-    """write 返回的 entry 与 read 的行都是十一列元数据，没有 detail"""
+    """write 返回的 entry 与 read 的行都是十列元数据，没有 detail"""
     expected = {
         "id", "project_id", "block", "key", "summary",
-        "status", "superseded_by", "source", "visibility", "owner_agent_id", "created_at",
+        "status", "superseded_by", "source", "visibility", "created_at",
     }
     bb = await new_bb(db)
     r = await bb.write("facts", "F1", "结论", detail="很长的正文")

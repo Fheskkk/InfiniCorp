@@ -233,7 +233,7 @@ async def test_rejected_requests_only_alarm_when_they_keep_failing(client, healt
 
 
 async def test_model_that_cannot_do_what_agents_need_is_reported_immediately(client, health_root):
-    """ 换成不支持平台必需能力（如工具调用）的模型时，页面立刻提示，Leader 不会一直沉默"""
+    """ 换成不支持平台必需能力（如工具调用）的模型时，页面立刻提示，公司不会一直沉默"""
     gateway, calls = await _gateway(health_root, {"status": 400, "body": NO_TOOLS_BODY})
     async with gateway:
         response = await _call(gateway)
@@ -319,7 +319,7 @@ async def test_recheck_button_probes_the_default_model(client, health_root, monk
     assert failing["category"] == "model_unavailable"
     assert probes[0]["max_tokens"] <= 16, "检测请求要尽量小，不能花掉大量额度"
     assert probes[0]["tools"] and probes[0]["temperature"] == 0.7, (
-        "检测请求要和智能体的真实调用同形状，否则检测通过、实际调用却被拒"
+        "检测请求要和真实执行调用同形状，否则检测通过、实际调用却被拒"
     )
 
     upstream.update(status=400, body=TOO_LONG_BODY)

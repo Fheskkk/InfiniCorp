@@ -23,9 +23,8 @@ export type ExecutionStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'c
 
 export interface ExecutionSnapshot {
   execution_id: string
-  agent_id: string
-  agent_name: string
-  agent_avatar: string | null
+  kind: string
+  title: string
   trigger_type: string
   message_id: string | null
   client_message_id: string | null
@@ -56,9 +55,6 @@ export interface ChatMessageItem {
   id: string
   role: string
   content: string
-  agent_id?: string | null
-  agent_name?: string | null
-  avatar?: string | null
   chat_type?: string
   meta?: Record<string, unknown> | null
   attachments?: unknown[]
@@ -66,7 +62,6 @@ export interface ChatMessageItem {
   _local?: boolean
   _status?: 'sending' | 'failed'
   _error?: string
-  _agent_id?: string
 }
 
 export interface UseProjectSocketOptions {
@@ -113,13 +108,12 @@ export function useProjectSocket(options: UseProjectSocketOptions = {}) {
   const connected = ref(false)
   const started = ref(false)
   const mode = ref('none')
-  const agents = ref<any[]>([])
-  // 黑板：按 block 分组的条目流视图 { tasks: {id,title,icon,entries:[]}, ... }
+  // 黑板：按 block 分组的条目流视图 { prompts: {id,title,icon,entries:[]}, ... }
   const blackboard = ref<Record<string, any>>({})
   const chatHistory = ref<ChatMessageItem[]>([])
   const toolCalls = ref<any[]>([])
   const executions = ref<Record<string, ExecutionSnapshot>>({})
-  const leaderState = ref('')
+  const runState = ref('')
   const productInfo = ref<ProductDesk | null>(null)
   const finishedNotified = new Set<string>()
 
@@ -202,8 +196,8 @@ export function useProjectSocket(options: UseProjectSocketOptions = {}) {
           item._error = '连接中断，消息可能未送达'
         }
       }
-      // 断线后让轮询得到的 Leader 状态立即接管顶部状态
-      leaderState.value = ''
+      // 断线后让轮询得到的运行状态立即接管顶部状态
+      runState.value = ''
       // 仅在仍是当前项目时重连
       if (currentProjectId === projectId) {
         reconnectTimer = setTimeout(() => connect(projectId), 3000)
@@ -218,7 +212,6 @@ export function useProjectSocket(options: UseProjectSocketOptions = {}) {
             const data = msg.data || {}
             started.value = Boolean(data.started)
             mode.value = typeof data.mode === 'string' ? data.mode : 'none'
-            agents.value = data.agents || []
             blackboard.value = data.blackboard || {}
             const serverMessages: ChatMessageItem[] = Array.isArray(data.chat_history)
               ? data.chat_history as ChatMessageItem[]
@@ -232,7 +225,7 @@ export function useProjectSocket(options: UseProjectSocketOptions = {}) {
               && (!messageClientId(item) || !serverClientIds.has(messageClientId(item))),
             )
             chatHistory.value = [...serverMessages, ...localMessages]
-            leaderState.value = typeof data.leader_state === 'string' ? data.leader_state : ''
+            runState.value = typeof data.run_state === 'string' ? data.run_state : ''
             const nextExecutions: Record<string, ExecutionSnapshot> = {}
             // 保留当前会话里已经完成的过程卡片，避免重连后“处理过程”突然消失
             for (const [id, exec] of Object.entries(executions.value)) {
@@ -267,9 +260,6 @@ export function useProjectSocket(options: UseProjectSocketOptions = {}) {
             }
             break
           }
-          case 'agent_status':
-            agents.value = msg.data
-            break
           case 'tool_call_start':
             toolCalls.value.push({ ...msg.data, status: 'running' })
             break
@@ -308,9 +298,9 @@ export function useProjectSocket(options: UseProjectSocketOptions = {}) {
             }
             break
           }
-          case 'leader_status': {
+          case 'run_status': {
             const data = msg.data as { state?: unknown } | null
-            leaderState.value = data && typeof data.state === 'string' ? data.state : ''
+            runState.value = data && typeof data.state === 'string' ? data.state : ''
             break
           }
           case 'product_update': {
@@ -366,39 +356,8 @@ export function useProjectSocket(options: UseProjectSocketOptions = {}) {
     msg.meta = { client_message_id: clientMessageId }
     msg._status = 'sending'
     msg._error = ''
-    if (msg._agent_id) {
-      send({
-        type: 'direct_chat', id_card: msg._agent_id, content: msg.content || '',
-        attachments, client_message_id: clientMessageId,
-      })
-    } else {
-      send({
-        type: 'chat', content: msg.content || '', attachments,
-        client_message_id: clientMessageId,
-      })
-    }
-    return clientMessageId
-  }
-
-  function sendDirectChat(idCard: string, content: string, attachments: any[] = []): string | null {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return null
-    const clientMessageId = generateClientMessageId()
-    const localMsg: ChatMessageItem = {
-      id: 'local-' + clientMessageId,
-      role: 'user',
-      content,
-      chat_type: 'direct',
-      attachments,
-      meta: { client_message_id: clientMessageId },
-      timestamp: new Date().toISOString(),
-      _local: true,
-      _status: 'sending',
-      _error: '',
-      _agent_id: idCard,
-    }
-    chatHistory.value.push(localMsg)
     send({
-      type: 'direct_chat', id_card: idCard, content, attachments,
+      type: 'chat', content: msg.content || '', attachments,
       client_message_id: clientMessageId,
     })
     return clientMessageId
@@ -412,14 +371,13 @@ export function useProjectSocket(options: UseProjectSocketOptions = {}) {
   }
 
   function reset() {
-    agents.value = []
     blackboard.value = {}
     chatHistory.value = []
     toolCalls.value = []
     started.value = false
     mode.value = 'none'
     executions.value = {}
-    leaderState.value = ''
+    runState.value = ''
     productInfo.value = null
     finishedNotified.clear()
   }
@@ -427,8 +385,8 @@ export function useProjectSocket(options: UseProjectSocketOptions = {}) {
   onUnmounted(disconnect)
 
   return {
-    connected, started, mode, agents, blackboard, chatHistory, toolCalls,
-    executions, leaderState, productInfo,
-    connect, disconnect, reset, sendGroupChat, sendDirectChat, resendLocalMessage,
+    connected, started, mode, blackboard, chatHistory, toolCalls,
+    executions, runState, productInfo,
+    connect, disconnect, reset, sendGroupChat, resendLocalMessage,
   }
 }

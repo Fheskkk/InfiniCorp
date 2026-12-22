@@ -182,8 +182,6 @@ def test_project_container_llm_client_uses_runtime_config(tmp_path, monkeypatch)
         model_gateway_url="http://host.docker.internal:8890/v1",
         model_gateway_token="runtime-token-xyz",
         model_alias="default",
-        host_api_url="http://host.docker.internal:8800",
-        host_bridge_token="host-token-xyz",
     )
 
     client = LLMClient("mdl-abc")

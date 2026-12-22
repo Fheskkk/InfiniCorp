@@ -5,7 +5,6 @@ import os
 import httpx
 import pytest
 
-from backend.core.leader_budget import configure_from_env
 from backend.core.model_gateway import (
     GATEWAY_HOST,
     GATEWAY_PORT,
@@ -15,16 +14,6 @@ from backend.core.model_gateway import (
 )
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def restore_budget_config():
-    from backend.core import leader_budget
-
-    original = dict(leader_budget._config)
-    yield
-    leader_budget._config.clear()
-    leader_budget._config.update(original)
 
 
 _OPEN_DBS: list = []
@@ -137,28 +126,26 @@ async def test_valid_token_scopes_to_project_and_invalid_is_401(tmp_path, monkey
         assert calls == []
 
 
-async def test_budget_is_counted_before_upstream_and_exhaustion_blocks(tmp_path, monkeypatch):
-    """上游请求之前计数；到顶返回 429 且不发送上游请求"""
-    monkeypatch.setenv("INFINICORP_DAILY_CALL_LIMIT", "1")
-    configure_from_env()
+async def test_gateway_leaves_budget_accounting_to_runtime(tmp_path):
+    """网关只做令牌鉴权与上游转发，不重复计每日模型调用预算。"""
     db = await _database(tmp_path)
     calls = []
     app = _app(tmp_path, db, {"status": 200, "content": b'{"ok": true}'}, calls)
     token = project_token("project-a", load_token_secret(tmp_path))
     headers = {"Authorization": f"Bearer {token}"}
     async with await _client(app) as client:
-        first = await client.post("/v1/chat/completions", headers=headers, json={"model": "m"})
-        assert first.status_code == 200
-        assert len(calls) == 1
-        second = await client.post("/v1/chat/completions", headers=headers, json={"model": "m"})
-        assert second.status_code == 429
-        assert second.json()["error"]["type"] == "budget_exhausted"
-        assert second.headers.get("x-should-retry") == "false", "到顶是等用户处理的，不应让调用方白白重试"
-        assert len(calls) == 1, "到顶后不得再请求上游"
+        first = await client.post(
+            "/v1/chat/completions", headers=headers, json={"model": "m"},
+        )
+        second = await client.post(
+            "/v1/chat/completions", headers=headers, json={"model": "m"},
+        )
+    assert first.status_code == second.status_code == 200
+    assert len(calls) == 2
     row = await db.fetch_one(
-        "SELECT used, limit_value FROM project_budgets WHERE project_id = 'project-a'"
+        "SELECT used FROM project_budgets WHERE project_id = 'project-a'"
     )
-    assert (row["used"], row["limit_value"]) == (1, 1)
+    assert row is None, "预算应由项目运行时唯一记账，网关不重复扣减"
 
 
 async def test_forwards_only_chat_completions_and_passes_response(tmp_path):
@@ -399,14 +386,12 @@ async def test_broken_config_file_returns_config_error(tmp_path):
     assert calls == []
 
 
-async def test_host_bridge_token_is_not_accepted_by_model_gateway(tmp_path):
-    """宿主桥令牌与模型网关令牌分开，拿宿主桥令牌调模型网关返回 401"""
-    from backend.core.model_gateway import host_bridge_token
-
+async def test_token_for_unknown_project_is_not_accepted_by_model_gateway(tmp_path):
+    """不属于任何项目的令牌返回 401 且不请求上游。"""
     db = await _database(tmp_path)
     calls = []
     app = _app(tmp_path, db, {"status": 200, "content": b'{"ok": true}'}, calls)
-    token = host_bridge_token("project-a", load_token_secret(tmp_path))
+    token = project_token("ghost-project", load_token_secret(tmp_path))
     async with await _client(app) as client:
         response = await client.post(
             "/v1/chat/completions",

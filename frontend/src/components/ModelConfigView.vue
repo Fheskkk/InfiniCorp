@@ -188,8 +188,8 @@ onMounted(loadConfig)
   <div class="model-config-view">
     <div class="view-header">
       <div>
-        <h2>🧩 智能体模型配置</h2>
-        <p class="subtitle">配置驱动智能体思考和决策的平台模型；公司业务要调用的 LLM、ASR、搜索或 SSH 等资源，请在项目工作区的「公司资源」中填写。API 密钥保存在本机用户配置中，不会回传到页面</p>
+        <h2>🧩 模型配置</h2>
+        <p class="subtitle">配置平台调用模型所用的渠道与默认模型（LLM 作为共享资源）；公司业务要调用的 ASR、搜索或 SSH 等资源，请在项目工作区的「公司资源」中填写。API 密钥保存在本机用户配置中，不会回传到页面</p>
       </div>
       <button class="primary-btn" @click="openCreate">+ 添加渠道</button>
     </div>
@@ -200,7 +200,7 @@ onMounted(loadConfig)
 
     <template v-else>
       <div v-if="totalModels === 0" class="empty-state">
-        <div class="empty-title">尚未配置智能体模型</div>
+        <div class="empty-title">尚未配置模型</div>
         <p>请先添加一个模型渠道，并至少添加一个模型。</p>
         <button class="primary-btn" @click="openCreate">添加第一个渠道</button>
       </div>

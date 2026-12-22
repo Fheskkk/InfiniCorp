@@ -58,7 +58,7 @@ function elapsedText(exec: ExecutionSnapshot): string {
       正在处理：
     </span>
     <span v-for="(exec, index) in visibleExecutions" :key="exec.execution_id" class="activity-item">
-      <span class="activity-agent">{{ exec.agent_name || '成员' }}</span>
+      <span class="activity-label">{{ exec.title || (exec.kind === 'task' ? '任务执行' : '公司处理') }}</span>
       <span class="activity-stage">{{ exec.stage_text || '处理中' }}</span>
       <span class="activity-time" aria-hidden="true">已用时 {{ elapsedText(exec) }}</span>
       <span v-if="index < visibleExecutions.length - 1" class="activity-sep">·</span>
@@ -113,7 +113,7 @@ function elapsedText(exec: ExecutionSnapshot): string {
   flex-shrink: 0;
 }
 
-.activity-agent {
+.activity-label {
   color: var(--text-primary);
   font-weight: 600;
 }

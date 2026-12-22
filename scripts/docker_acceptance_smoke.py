@@ -7,13 +7,13 @@ import uuid
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from blackboard_helpers import LEADER_REPLY
+from blackboard_helpers import COMPANY_REPLY
 from backend.core.container_manager import ProjectContainerManager
 from backend.core.model_gateway import create_model_gateway_app
 from backend.core.project_manager import get_project_manager
@@ -28,42 +28,136 @@ def _tool(name, arguments):
     }
 
 
+def _last_user_text(messages) -> str:
+    for message in reversed(messages):
+        if message.get("role") == "user":
+            content = message.get("content") or ""
+            return content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+    return ""
+
+
 def _message(body):
     messages = body.get("messages", [])
     text = json.dumps(messages, ensure_ascii=False)
-    step = sum(len(m.get("tool_calls", [])) for m in messages if m.get("role") == "assistant")
-    if "用户第一个明确需求" in text:
+    step = sum(
+        1 for m in messages
+        if m.get("role") == "assistant" and m.get("tool_calls")
+    )
+    if "【当前任务】" in text:
+        if "增加本周风险" in text:
+            if step == 0:
+                return "", [_tool("file_write", {
+                    "path": "index.html",
+                    "content": "<h1>Docker 团队周报</h1><p>本周风险已增加</p>",
+                })]
+            if step == 1:
+                return "", [_tool("product_service", {"action": "restart"})]
+            return "本周风险已增加并重新部署", []
         if step == 0:
-            calls = [_tool("file_write", {"path": "index.html", "content": "<h1>Docker 团队周报</h1>"})]
-        elif step == 1:
-            calls = [_tool("product_service", {
-                "action": "configure", "start_command": "python serve_probe.py",
+            return "", [_tool("file_write", {
+                "path": "index.html",
+                "content": "<h1>Docker 团队周报</h1>",
+            })]
+        if step == 1:
+            return "", [_tool("product_service", {
+                "action": "configure",
+                "start_command": "python serve_probe.py",
                 "health_path": "/index.html",
             })]
-        elif step == 2:
-            calls = [_tool("product_service", {"action": "start"})]
-        else:
-            return "Docker 首版团队周报已完成", []
-        return "", calls
-    if "在同一页面增加本周风险" in text:
-        if step == 0:
-            return "", [_tool("capability_request", {"capabilities": ["file_write", "product_service"]})]
-        if step == 1:
-            return "", [_tool("file_write", {
-                "path": "index.html", "content": "<h1>Docker 团队周报</h1><p>本周风险已增加</p>",
-            })]
         if step == 2:
-            return "", [_tool("product_service", {"action": "restart"})]
-        return "本周风险已增加", []
-    return LEADER_REPLY, []
+            return "", [_tool("product_service", {"action": "start"})]
+        return "Docker 首版团队周报已完成", []
+
+    last = _last_user_text(messages)
+    if "【事件详情】" in last or "巡检" in last:
+        return COMPANY_REPLY, []
+    if "制作团队周报网站" in last:
+        if step == 0:
+            return "", [_tool("capability_request", {"capabilities": ["task_publish"]})]
+        if step == 1:
+            return "", [_tool("task_publish", {
+                "title": "制作团队周报网站",
+                "description": "制作团队周报网站首页并启动产品",
+                "prompt_key": "prompt:task:default",
+                "task_type": "product_slice",
+            })]
+        return (
+            "理解：用户需要团队周报网站。\n"
+            "下一步：等待页面任务完成。\n"
+            "已安排：prompt:task:default：制作团队周报网站\n"
+            "需要你决定：无"
+        ), []
+    if "在同一页面增加本周风险" in last:
+        if step == 0:
+            return "", [_tool("capability_request", {"capabilities": ["task_publish"]})]
+        if step == 1:
+            return "", [_tool("task_publish", {
+                "title": "增加本周风险",
+                "description": "在同一页面增加本周风险内容并重新部署产品",
+                "prompt_key": "prompt:task:default",
+                "task_type": "product_slice",
+            })]
+        return (
+            "理解：用户需要增加本周风险。\n"
+            "下一步：等待更新完成。\n"
+            "已安排：prompt:task:default：增加本周风险\n"
+            "需要你决定：无"
+        ), []
+    return COMPANY_REPLY, []
 
 
 async def _fake_upstream(request: Request):
     body = await request.json()
     content, calls = _message(body)
+    model = body.get("model", "fake")
+    if body.get("stream"):
+        events = []
+        if calls:
+            events.append({
+                "id": f"chatcmpl-{uuid.uuid4().hex}", "object": "chat.completion.chunk",
+                "created": 1760000000, "model": model,
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": index,
+                                "id": call["id"],
+                                "type": "function",
+                                "function": call["function"],
+                            }
+                            for index, call in enumerate(calls)
+                        ],
+                    },
+                    "finish_reason": None,
+                }],
+            })
+            finish_reason = "tool_calls"
+        else:
+            if content:
+                events.append({
+                    "id": f"chatcmpl-{uuid.uuid4().hex}", "object": "chat.completion.chunk",
+                    "created": 1760000000, "model": model,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": content},
+                        "finish_reason": None,
+                    }],
+                })
+            finish_reason = "stop"
+        events.append({
+            "id": f"chatcmpl-{uuid.uuid4().hex}", "object": "chat.completion.chunk",
+            "created": 1760000000, "model": model,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+        })
+        payload = "".join(
+            f"data: {json.dumps(event, ensure_ascii=False)}\n\n" for event in events
+        ) + "data: [DONE]\n\n"
+        return Response(content=payload, media_type="text/event-stream")
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex}", "object": "chat.completion",
-        "created": 1760000000, "model": body.get("model", "fake"),
+        "created": 1760000000, "model": model,
         "choices": [{
             "index": 0,
             "message": {

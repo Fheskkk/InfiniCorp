@@ -3,7 +3,7 @@
 import pytest
 
 from blackboard_helpers import (
-    FakeHub, LEADER_REPLY, install_fake_llm, running_project, tool_response,
+    FakeHub, install_fake_llm, running_project, tool_response,
 )
 
 
@@ -15,10 +15,10 @@ def fake_llm(monkeypatch):
 
 
 async def test_first_work_request_does_not_auto_create_product_task(tmp_path, fake_llm):
-    """ 用户提出网页类需求时，公司不会自动创建“首个可访问产品”任务，也不会自动启动产品服务。"""
-    async with running_project(tmp_path, with_member=False) as service:
+    """用户提出网页类需求时，公司不会自动创建“首个可访问产品”任务，也不会自动启动产品服务。"""
+    async with running_project(tmp_path) as service:
         await service.chat("制作一个团队周报网站，首页展示进度图表")
-        tasks = await service.runtime.execution_engine.blackboard_tasks.list()
+        tasks = await service.runtime.program.tasks.list()
         assert not [task for task in tasks if task.get("task_type") == "product_slice"]
         product = service.runtime.product.info()
         assert product["version"] == 0
@@ -28,8 +28,8 @@ async def test_first_work_request_does_not_auto_create_product_task(tmp_path, fa
 
 
 async def test_company_delivers_work_file_via_send_file(tmp_path, fake_llm):
-    """ 公司完成工作后通过 send_file 把成果文件发给用户，不需要部署网站。"""
-    async with running_project(tmp_path, with_member=False) as service:
+    """公司完成工作后通过 send_file 把成果文件发给用户，不需要部署网站。"""
+    async with running_project(tmp_path) as service:
         fake_llm.script = [
             tool_response(("capability_request", {"capabilities": ["file_write"]})),
             tool_response(("file_write", {
@@ -41,7 +41,7 @@ async def test_company_delivers_work_file_via_send_file(tmp_path, fake_llm):
                 "path": "outputs/转写稿.md",
                 "note": "转写稿已完成，请查收。",
             })),
-            LEADER_REPLY,
+            "理解：请把转写稿交给我。\n下一步：已完成交付。\n已安排：无\n需要你决定：无",
         ]
         await service.chat("请把转写稿交给我")
         history = service.runtime.get_chat_history()

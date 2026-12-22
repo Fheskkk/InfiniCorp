@@ -6,7 +6,7 @@ import uuid
 import pytest
 
 from blackboard_helpers import (
-    FakeHub, LEADER_REPLY, install_fake_llm, running_project, tool_response,
+    COMPANY_REPLY, FakeHub, install_fake_llm, running_project, tool_response,
 )
 from backend.core.controller import controller
 from backend.core.project_resources import (
@@ -65,9 +65,9 @@ def test_resource_validation_rejects_invalid_keys():
 
 
 async def test_resource_storage_roundtrip_and_readonly_view(tmp_path):
-    """资源保存后可按用户视图读回；智能体只读视图只有键和备注，环境变量映射含值"""
+    """资源保存后可按用户视图读回；模型只读视图只有键和备注，环境变量映射含值"""
     store = ProjectStore("project-a", data_root=tmp_path)
-    await store.initialize(name="资源项目", leader_id_card="123456789012345678")
+    await store.initialize(name="资源项目")
     try:
         rows = [
             {"key": "LLM_API_KEY", "value": "sk-secret", "note": "纠错模型密钥"},
@@ -139,7 +139,6 @@ def test_safe_child_env_filters_platform_model_env_and_applies_resources(monkeyp
     monkeypatch.setenv("LLM_API_BASE", "http://host.docker.internal:8890/v1")
     monkeypatch.setenv("LLM_API_KEY", "platform-token")
     monkeypatch.setenv("LLM_MODEL", "default")
-    monkeypatch.setenv("INFINICORP_HOST_API", "http://host.docker.internal:8800")
     monkeypatch.setenv("INFINICORP_PROBE", "keep")
     monkeypatch.setenv("ASR_API_KEY", "platform-asr-old")
 
@@ -149,12 +148,11 @@ def test_safe_child_env_filters_platform_model_env_and_applies_resources(monkeyp
     assert env["LLM_API_KEY"] == "project-llm"
     assert "LLM_API_BASE" not in env
     assert "LLM_MODEL" not in env
-    assert "INFINICORP_HOST_API" not in env
 
 
-async def test_agent_sees_resource_notes_but_not_values_in_context(tmp_path, fake_llm):
-    """智能体上下文显示项目资源的键和备注，不出现资源值"""
-    async with running_project(tmp_path, with_member=False) as service:
+async def test_model_sees_resource_notes_but_not_values_in_context(tmp_path, fake_llm):
+    """提示词上下文显示项目资源的键和备注，不出现资源值"""
+    async with running_project(tmp_path) as service:
         await replace_resources(service.store.db, "project-a", [
             {"key": "LLM_API_KEY", "value": "very-secret-value-123", "note": "项目纠错模型密钥"},
         ])
@@ -170,7 +168,7 @@ async def test_shell_exec_gets_resource_env_and_platform_model_env_is_hidden(
     tmp_path, fake_llm,
 ):
     """shell_exec 能读到项目资源，但读不到平台模型网关环境变量"""
-    async with running_project(tmp_path, with_member=False) as service:
+    async with running_project(tmp_path) as service:
         await replace_resources(service.store.db, "project-a", [
             {"key": "LLM_API_KEY", "value": "project-llm-secret", "note": "项目 LLM"},
             {"key": "ASR_API_KEY", "value": "project-asr-secret", "note": "项目 ASR"},
@@ -180,7 +178,7 @@ async def test_shell_exec_gets_resource_env_and_platform_model_env_is_hidden(
             tool_response(("shell_exec", {
                 "command": 'printf "%s|%s|%s" "$LLM_API_KEY" "$ASR_API_KEY" "$LLM_API_BASE"',
             })),
-            LEADER_REPLY,
+            COMPANY_REPLY,
         ]
         await service.chat("检查项目资源环境变量")
         rows = await service.store.db.fetch_all(
