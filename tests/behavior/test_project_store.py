@@ -40,7 +40,6 @@ async def test_layout_and_manifest(tmp_path):
         assert store.logs_dir.is_dir()
         manifest = json.loads(store.manifest_path.read_text(encoding="utf-8"))
         assert manifest == {
-            "schema_version": 2,
             "project_id": "project-a",
             "name": "项目甲",
             "leader_id_card": "123456789012345678",

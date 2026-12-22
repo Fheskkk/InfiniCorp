@@ -373,10 +373,11 @@ def _span_seconds(state: dict) -> float:
     try:
         start = datetime.fromisoformat(state["since"])
         end = datetime.fromisoformat(state["last_error_at"])
-        # 兼容无时区的时间戳：相减会报错，按“不足两分钟”处理
-        return max(0.0, (end - start).total_seconds())
     except (KeyError, TypeError, ValueError):
         return 0.0
+    if start.tzinfo is None or end.tzinfo is None:
+        return 0.0
+    return max(0.0, (end - start).total_seconds())
 
 
 def snapshot(data_root: Optional[Path] = None) -> dict:

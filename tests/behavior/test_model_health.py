@@ -165,9 +165,9 @@ async def test_notice_disappears_after_model_works_again(client, health_root):
 
 async def test_temporary_failures_only_show_after_they_persist(client, health_root, monkeypatch):
     """ 限流、上游临时故障不会一次抖动就报警，持续两分钟以上才提示"""
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
-    clock = {"now": datetime(2026, 12, 16, 10, 0, 0)}
+    clock = {"now": datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)}
     monkeypatch.setattr(model_health, "_now", lambda: clock["now"])
     gateway, calls = await _gateway(health_root, {"status": 503, "body": OVERLOAD_BODY})
     async with gateway:
@@ -188,9 +188,9 @@ async def test_temporary_failures_only_show_after_they_persist(client, health_ro
 
 async def test_unreachable_upstream_is_reported_as_unavailable(client, health_root, monkeypatch):
     """ 连不上模型服务（断网、域名错误）时，持续出现会提示无法访问"""
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
-    clock = {"now": datetime(2026, 12, 16, 10, 0, 0)}
+    clock = {"now": datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)}
     monkeypatch.setattr(model_health, "_now", lambda: clock["now"])
 
     def refuse(request):
@@ -208,9 +208,9 @@ async def test_unreachable_upstream_is_reported_as_unavailable(client, health_ro
 
 async def test_rejected_requests_only_alarm_when_they_keep_failing(client, health_root, monkeypatch):
     """ 单条请求被拒（如上下文太长）不会立刻报警，一直被拒才提示，成功一次就消失"""
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
-    clock = {"now": datetime(2026, 12, 16, 10, 0, 0)}
+    clock = {"now": datetime(2026, 12, 16, 10, 0, 0, tzinfo=timezone.utc)}
     monkeypatch.setattr(model_health, "_now", lambda: clock["now"])
     upstream = {"status": 400, "body": TOO_LONG_BODY}
     gateway, _ = await _gateway(health_root, upstream)
@@ -395,19 +395,6 @@ async def test_echoed_chat_content_never_reaches_the_status_or_the_banner(client
     assert "Input should be a valid string" in status["detail"]
     assert status["category"] != "request_unsupported", "回显里碰巧有 tools、unsupported 字样不能触发“模型不兼容”"
     assert secret_text not in (health_root / model_health.HEALTH_FILENAME).read_text(encoding="utf-8")
-
-
-@pytest.mark.unit
-def test_old_and_new_timestamp_formats_in_the_state_file_do_not_break_the_status(tmp_path):
-    """ 升级前后写入的失败时间格式不一致（有无时区）时，状态接口仍能正常返回"""
-    state = {
-        "status": "failing", "category": "rate_limited", "detail": "x",
-        "since": "2026-12-16T03:00:00", "last_error_at": "2026-12-16T03:05:00+08:00",
-    }
-    (tmp_path / model_health.HEALTH_FILENAME).write_text(json.dumps(state), encoding="utf-8")
-    snapshot = model_health.snapshot(tmp_path)
-    assert snapshot["status"] == "failing"
-    assert snapshot["visible"] is False
 
 
 async def test_state_file_is_private_to_the_current_user(client, health_root):

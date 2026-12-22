@@ -260,9 +260,6 @@ def result_failed(result) -> bool:
     return False
 
 
-# 兼容模块内旧引用名
-_result_failed = result_failed
-
 
 class ExecutionProgress:
     """一个项目内所有执行的进度状态与广播入口。"""

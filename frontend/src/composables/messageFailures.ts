@@ -31,7 +31,6 @@ export interface MessageFailureSummary {
 
 export interface FailureGrouping {
   byMessage: Record<string, MessageFailureItem[]>
-  attachedIds: Set<string>
 }
 
 function metaString(
@@ -106,7 +105,6 @@ export function groupFailuresByMessage(messages: ChatMessageItem[]): FailureGrou
     if (clientId && msg.id) clientToId[clientId] = msg.id
   }
   const byMessage: Record<string, MessageFailureItem[]> = {}
-  const attachedIds = new Set<string>()
   for (const msg of messages) {
     if (msg.role !== 'system' || !msg.meta || msg.meta.kind !== 'execution_failure') continue
     const meta = msg.meta
@@ -116,7 +114,6 @@ export function groupFailuresByMessage(messages: ChatMessageItem[]): FailureGrou
       ? messageId
       : (clientId && clientToId[clientId]) || ''
     if (!target) continue
-    if (msg.id) attachedIds.add(msg.id)
     const item: MessageFailureItem = {
       key: msg.id || `${target}:${metaString(meta, 'execution_id')}`,
       messageId: target,
@@ -133,7 +130,7 @@ export function groupFailuresByMessage(messages: ChatMessageItem[]): FailureGrou
   for (const list of Object.values(byMessage)) {
     list.sort((a, b) => timeValue(a.timestamp) - timeValue(b.timestamp))
   }
-  return { byMessage, attachedIds }
+  return { byMessage }
 }
 
 export function summarizeMessageFailures(

@@ -2,7 +2,7 @@
 
 全局 Database 的表结构在项目库中只保存一个项目的数据；全局人才库与
 管理记录仍由 backend.db.database.Database 持有。这里增加项目自治所需的
-持久事件与存储版本，不提供任何跨项目查询入口。
+持久事件与资源表，不提供任何跨项目查询入口。
 """
 
 from pathlib import Path
@@ -10,8 +10,6 @@ from pathlib import Path
 import aiosqlite
 
 from backend.db.database import Database
-
-PROJECT_SCHEMA_REVISION = 2
 
 
 class ProjectDatabase(Database):
@@ -42,14 +40,6 @@ class ProjectDatabase(Database):
         if self.read_only:
             raise sqlite3_readonly_error()
         await super().init_tables()
-        await self._connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS project_meta (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-            """
-        )
         await self._connection.execute(
             """
             CREATE TABLE IF NOT EXISTS runtime_events (
@@ -85,10 +75,6 @@ class ProjectDatabase(Database):
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
             )
             """
-        )
-        await self._connection.execute(
-            "INSERT OR REPLACE INTO project_meta(key, value) VALUES ('schema_version', ?)",
-            (str(PROJECT_SCHEMA_REVISION),),
         )
         await self._connection.commit()
 

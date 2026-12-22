@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Optional
 
 from backend.db.database import DATA_ROOT
-from backend.db.project_database import PROJECT_SCHEMA_REVISION, ProjectDatabase
+from backend.db.project_database import ProjectDatabase
 from backend.models.agent_profile import AgentProfile
 
 _PROJECT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -110,7 +110,6 @@ class ProjectStore:
         await db.commit()
         project = await self.get_project()
         manifest = {
-            "schema_version": PROJECT_SCHEMA_REVISION,
             "project_id": self.project_id,
             "name": project["name"],
             "leader_id_card": project["leader_id_card"],
