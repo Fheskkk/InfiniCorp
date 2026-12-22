@@ -101,8 +101,8 @@ export const modelStatusApi = {
 export const projectApi = {
   list: (status = 'working') => req(`/projects?status=${status}`),
   get: (id: string) => req(`/projects/${id}`),
-  create: (name: string, description = '') =>
-    req('/projects', { method: 'POST', body: JSON.stringify({ name, description }) }),
+  create: (name: string, description = '', template = 'custom') =>
+    req('/projects', { method: 'POST', body: JSON.stringify({ name, description, template }) }),
   remove: (id: string) => req(`/projects/${id}`, { method: 'DELETE' }),
   state: (id: string) => req(`/projects/${id}/state`),
   start: (id: string) => req(`/projects/${id}/start`, { method: 'POST' }),

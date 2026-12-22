@@ -470,7 +470,11 @@ class BlackboardTaskService:
         lines = [
             f"【岗位职责】\n岗位：{position['title']}\n职责：{position.get('responsibility') or '未设置'}",
             f"【当前任务】\n任务标识：{task['id']}\n任务标题：{task['title']}\n"
-            f"任务说明：{task['description']}\n验收要求：返回真实结果、产物位置与可核查证据。",
+            f"任务说明：{task['description']}",
+            "【交付要求】\n"
+            "必须产出真实产物，并在回复里给出产物相对路径、关键结果和可核查证据；"
+            "文件类成果保存到工作区任务指定的路径。完成前自检产物存在且非空，"
+            "不得用口头说明代替产物；任务是否通过由后续独立质检/验收决定。",
         ]
         prior = detail["attempts"]
         if prior:
@@ -489,5 +493,8 @@ class BlackboardTaskService:
                     related.append(f"- {row['summary']}")
         if related:
             lines.append("【相关资料】\n" + "\n".join(related))
-        lines.append("请完成这个岗位任务，返回结果摘要、产物位置、验收证据以及值得保存的个人成长。")
+        lines.append(
+            "请完成这个岗位任务，返回结果摘要、产物位置、验收证据以及值得保存的个人成长。"
+            "不要只给口头计划或未验证的结论。"
+        )
         return "\n\n".join(lines)

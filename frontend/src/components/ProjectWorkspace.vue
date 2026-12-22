@@ -258,7 +258,7 @@ watch(() => props.projectId, (id) => {
 <template>
   <div class="workspace">
     <div class="ws-head">
-      <button class="back-btn" @click="emit('back')">← 项目</button>
+      <button class="back-btn" @click="emit('back')">← 公司</button>
       <div class="proj-meta">
         <div class="proj-name">{{ project?.name || projectId }}</div>
         <div class="proj-mode">{{ modeLabel }}<span v-if="leader"> · {{ leader.name }}</span></div>
@@ -319,7 +319,7 @@ watch(() => props.projectId, (id) => {
       <div class="right-tabs">
         <button :class="{ active: rightPanel === 'blackboard' }" @click="rightPanel = 'blackboard'">黑板</button>
         <button :class="{ active: rightPanel === 'activity' }" @click="rightPanel = 'activity'">活动日志</button>
-        <button :class="{ active: rightPanel === 'resources' }" @click="rightPanel = 'resources'">项目资源</button>
+        <button :class="{ active: rightPanel === 'resources' }" @click="rightPanel = 'resources'">公司资源</button>
       </div>
       <BlackboardPanel v-if="rightPanel === 'blackboard'" :view="blackboard" :projectId="props.projectId" />
       <ActivityLogPanel v-else-if="rightPanel === 'activity'" :projectId="props.projectId" :agents="agents" />

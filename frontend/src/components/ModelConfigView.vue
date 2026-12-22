@@ -189,7 +189,7 @@ onMounted(loadConfig)
     <div class="view-header">
       <div>
         <h2>🧩 智能体模型配置</h2>
-        <p class="subtitle">配置驱动智能体思考和决策的平台模型；项目内产品要调用的 LLM、ASR、搜索或 SSH 等资源，请在项目工作区的「项目资源」中填写。API 密钥保存在本机用户配置中，不会回传到页面</p>
+        <p class="subtitle">配置驱动智能体思考和决策的平台模型；公司业务要调用的 LLM、ASR、搜索或 SSH 等资源，请在项目工作区的「公司资源」中填写。API 密钥保存在本机用户配置中，不会回传到页面</p>
       </div>
       <button class="primary-btn" @click="openCreate">+ 添加渠道</button>
     </div>

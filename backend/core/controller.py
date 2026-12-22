@@ -73,19 +73,32 @@ class Controller:
 
     # ─── 项目创建与运行时生命周期 ─────────────────────────
 
-    async def create_project(self, name: str, description: str = "") -> dict:
-        """创建项目：生成 Leader → 建行 + Leader 岗位 → 自动启动 → 首轮 Leader 推进。
+    async def create_project(
+        self, name: str, description: str = "", template: Optional[str] = None,
+    ) -> dict:
+        """创建项目：生成 Leader → 建行 + Leader 岗位 → 按模板初始化 → 启动 → 首轮推进。
 
         任一环节失败都回滚：不留下项目行、项目目录与 Leader 档案。
         """
         if project_runtime_mode() == CONTAINER:
-            return await self.get_project_services().create_project(name, description)
+            return await self.get_project_services().create_project(
+                name, description, template=template,
+            )
 
+        from backend.core.company_templates import (
+            COMPANY_CREATED_PROMPT,
+            get_company_template,
+            resolve_company_description,
+            seed_company_template,
+        )
         from backend.core.knowledge_store import get_knowledge_store
         from backend.core.position_manager import get_position_manager
         from backend.core.project_manager import get_project_manager
         from backend.core.talent_pool import get_talent_pool
+        from backend.db.database import get_project_sandbox_dir
 
+        template_def = get_company_template(template)
+        resolved_description = resolve_company_description(template_def, description)
         pm = await get_project_manager()
         pool = await get_talent_pool()
         leader = await pool.create_leader(name)
@@ -93,11 +106,23 @@ class Controller:
         project: Optional[dict] = None
         runtime: Optional[ProjectRuntime] = None
         try:
-            project = await pm.create_project(name, description, leader.id_card)
+            project = await pm.create_project(
+                name, resolved_description, leader.id_card,
+            )
             pid = project["id"]
 
             pos_mgr = await get_position_manager()
             await pos_mgr.create_leader_position(pid, leader.id_card)
+            await seed_company_template(
+                project_id=pid,
+                template_id=template_def.id,
+                name=name,
+                description=resolved_description,
+                workspace_dir=get_project_sandbox_dir(pid),
+                positions=pos_mgr,
+                pool=pool,
+                blackboard_db=pm.db,
+            )
             assigned = await pos_mgr.get_assigned_agents(pid)
             ks = await get_knowledge_store()
 
@@ -110,9 +135,7 @@ class Controller:
 
             # 首轮由创建事件触发；模型不可用时 Leader 会给出可读兜底回复
             await runtime.trigger_leader_round(
-                "project_created",
-                "项目刚刚创建并启动。请向用户做首次说明：你理解的项目目标、下一步计划、"
-                "已安排的岗位与成员、以及需要用户决定的事项。",
+                "project_created", COMPANY_CREATED_PROMPT,
             )
 
             return {"project": project, "leader": leader.to_summary()}

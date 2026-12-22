@@ -39,7 +39,7 @@ src/
 │   ├── useProjectSocket.ts     # 项目级 WebSocket
 │   └── messageFailures.ts      # 按消息归并失败记录、生成尝试记录与处理建议
 └── components/
-    ├── ProjectsView.vue        # 项目列表与新建向导
+    ├── ProjectsView.vue        # 公司列表与新建向导（含公司业务模板）
     ├── TalentPoolView.vue      # 人才库
     ├── ProjectWorkspace.vue    # 工作区：团队、聊天、黑板、活动日志、完成提醒
     ├── ChatPanel.vue           # 对话、失败重试、后台处理活动条

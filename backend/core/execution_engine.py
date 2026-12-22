@@ -174,6 +174,10 @@ class AgentExecutionEngine:
             (execution_id, self.project_id, agent_id, event_id, trigger_type, prompt, now),
         )
         await self.db.commit()
+        try:
+            self.runtime.note_activity()
+        except Exception:
+            pass
         await self._progress.register_queued(
             {
                 "execution_id": execution_id,
@@ -307,7 +311,12 @@ class AgentExecutionEngine:
                     continue
                 if not self.started:
                     break
-                if self.running_count(record["agent_id"]) >= 5:
+                # Leader 的多次触发串行执行，避免同一时刻多个 Leader 重复判读和重复交付；
+                # 普通成员仍允许最多 5 个并行执行。
+                limit = (
+                    1 if record["agent_id"] == self.runtime.leader_id_card else 5
+                )
+                if self.running_count(record["agent_id"]) >= limit:
                     continue
                 if not await self._project_allows(record):
                     continue
@@ -346,6 +355,10 @@ class AgentExecutionEngine:
             self._running.pop(execution_id, None)
             self._running_agent_ids.pop(execution_id, None)
             try:
+                self.runtime.note_activity()
+            except Exception:
+                pass
+            try:
                 await self.runtime.broadcast(
                     "agent_status", self.runtime.get_agents_info(),
                 )
@@ -375,6 +388,10 @@ class AgentExecutionEngine:
             (now, record["trigger_event_id"]),
         )
         await self.db.commit()
+        try:
+            self.runtime.note_activity()
+        except Exception:
+            pass
         payload = await self._event_payload(record["trigger_event_id"])
         metadata = payload.get("metadata") or {}
         if metadata.get("task_id"):
@@ -403,14 +420,15 @@ class AgentExecutionEngine:
                 for key in ("url", "status", "version", "health_path", "error")
             }
         return json.dumps({
-            "项目工作区": "当前项目工作区根目录（文件工具使用相对路径）",
+            "项目工作区": "当前公司的工作区根目录（文件工具使用相对路径）",
             "产品运行环境": public_product,
-            "产品入口": (
-                "产品上线后由平台在项目工作区顶部直接展示可打开地址；"
-                "产品访问地址由平台负责，不要自行拼接或猜测容器外地址，"
-                "也不要在给用户的回复中写容器、端口、控制面或内部服务状态。"
+            "交付方式": (
+                "用户提交工作任务或文件后，公司组织团队完成并交付成果。"
+                "成果是文件时用 send_file 发给用户；只有公司业务本身需要网站或服务时，"
+                "才使用产品服务部署，产品入口由平台在项目工作区顶部展示。"
+                "不要在回复中写容器、端口、控制面、内部服务地址或排查过程。"
             ),
-            "可用范围": "仅限当前项目提供的文件、运行时与产品资源",
+            "可用范围": "仅限当前项目提供的文件、运行时、资源与产品服务",
         }, ensure_ascii=False)
 
     @staticmethod
@@ -434,7 +452,54 @@ class AgentExecutionEngine:
             "original_goal": (project or {}).get("description", ""),
             "current_need": (project or {}).get("description", ""),
             "unresolved_feedback": "",
+            "work_orders": [],
         }
+
+    async def _company_profile_context(self) -> str:
+        try:
+            return await self.runtime.company_profile_text()
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _work_orders_text(state: dict) -> str:
+        orders = state.get("work_orders") or []
+        if not isinstance(orders, list) or not orders:
+            return "无"
+        lines: list[str] = []
+        for item in orders[-5:]:
+            if not isinstance(item, dict):
+                continue
+            text = (item.get("content") or item.get("summary") or "").strip()
+            attachments = item.get("attachments") or []
+            paths = "、".join(
+                str(att.get("path") or att.get("name") or "")
+                for att in attachments if isinstance(att, dict)
+            )
+            line = f"- {item.get('created_at', '')}：{text or '（无文字）'}"
+            if paths:
+                line += f"（附件：{paths}）"
+            lines.append(line)
+        return "\n".join(lines) if lines else "无"
+
+    async def _task_summary_context(self) -> str:
+        try:
+            tasks = await self.blackboard_tasks.list()
+        except Exception:
+            return ""
+        if not tasks:
+            return "【最近任务】\n暂无任务"
+        counts: dict[str, int] = {}
+        for task in tasks:
+            status = str(task.get("status") or "unknown")
+            counts[status] = counts.get(status, 0) + 1
+        count_text = "；".join(f"{key}={value}" for key, value in sorted(counts.items()))
+        lines = ["【最近任务】", f"状态统计：{count_text}"]
+        for task in tasks[-6:]:
+            lines.append(
+                f"- [{task.get('status')}] {task.get('title', '')}（{task.get('id', '')}）"
+            )
+        return "\n".join(lines)
 
     async def _project_resource_context(self) -> str:
         """智能体只读视图：只展示资源键与备注，不把值放进模型上下文。"""
@@ -478,6 +543,9 @@ class AgentExecutionEngine:
             f"【岗位职责】\n岗位：{position['title']}\n职责：{position.get('responsibility') or '未设置'}",
             f"【项目环境】\n{self._project_environment()}",
         ]
+        company_profile = await self._company_profile_context()
+        if company_profile:
+            dynamic.append(company_profile)
         if skills:
             dynamic.append(f"【个人技能】\n{self._skill_text(skills)}")
         resources = await self._project_resource_context()
@@ -510,9 +578,14 @@ class AgentExecutionEngine:
                 "【项目原始目标】\n" + (state.get("original_goal") or project.get("description") or "未设置"),
                 "【当前有效需求】\n" + (state.get("current_need") or prompt),
                 "【未解决用户反馈】\n" + (state.get("unresolved_feedback") or "无"),
+                "【最近用户工作请求】\n" + self._work_orders_text(state),
+                await self._task_summary_context(),
                 "【最近交付】\n" + (deliveries[0]["summary"] if deliveries else "无"),
             ]
-            messages.append({"role": "system", "content": "\n\n".join(dynamic + facts)})
+            messages.append({
+                "role": "system",
+                "content": "\n\n".join([item for item in dynamic + facts if item]),
+            })
             for message in related + recent:
                 messages.append({
                     "role": message.role, "content": self._history_content(message),
@@ -641,6 +714,7 @@ class AgentExecutionEngine:
         budget_error = False
         empty_retried = False
         completion = False
+        sent_file = False
         try:
             if llm_disabled():
                 content = f"理解：{record['input_text']}\n下一步：无\n已安排：无\n需要你决定：无"
@@ -723,6 +797,8 @@ class AgentExecutionEngine:
                         messages.append({
                             "role": "tool", "tool_call_id": call["id"], "content": result,
                         })
+                        if name == "send_file" and not _failed(result):
+                            sent_file = True
                         schemas = self.tool_broker.schemas(execution_id)
                         await self.runtime.activity_log.append(
                             self.project_id, "tool_call", action=name,
@@ -777,7 +853,35 @@ class AgentExecutionEngine:
                 reply_meta["execution_id"] = execution_id
             if metadata.get("client_message_id"):
                 reply_meta["client_message_id"] = metadata["client_message_id"]
-            await self.runtime._emit_agent_msg(agent, visible, "group", meta=reply_meta)
+            trigger_type = record["trigger_type"]
+            internal_trigger = trigger_type in (
+                "heartbeat", "task_delivered", "task_failed", "recovery",
+            )
+            if trigger_type in ("heartbeat", "recovery"):
+                await self.runtime.activity_log.append(
+                    self.project_id, "leader_decision",
+                    action="内部巡检" if trigger_type == "heartbeat" else "重建恢复",
+                    result="info",
+                    agent_id=agent.id,
+                    detail={
+                        "execution_id": execution_id,
+                        "content": visible,
+                        "meta": reply_meta,
+                    },
+                )
+            elif internal_trigger and sent_file:
+                await self.runtime.activity_log.append(
+                    self.project_id, "leader_decision",
+                    action="任务跟进", result="info",
+                    agent_id=agent.id,
+                    detail={
+                        "execution_id": execution_id,
+                        "content": visible,
+                        "meta": reply_meta,
+                    },
+                )
+            else:
+                await self.runtime._emit_agent_msg(agent, visible, "group", meta=reply_meta)
         if metadata.get("task_id"):
             task = await self.blackboard_tasks.get(metadata["task_id"])
             is_product_slice = bool(task and task.get("task_type") == "product_slice")

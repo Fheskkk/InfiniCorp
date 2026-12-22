@@ -68,8 +68,15 @@ async def test_authorized_but_not_loaded_cannot_bypass_discovery(tmp_path, fake_
         assert not (service.store.workspace_dir / "bypass.txt").exists()
 
 async def test_product_slice_has_minimal_tools_and_host_writes_delivery(tmp_path, fake_llm):
-    """ 产品切片获得最小实现工具，无原始黑板工具也能由宿主交付。"""
+    """ 手动发布的产品切片任务获得最小实现工具，不加载黑板与招聘工具。"""
+    from blackboard_helpers import wait_for
+
     async with running_project(tmp_path, with_member=False) as service:
+        leader_position = await service.store.db.fetch_one(
+            "SELECT id FROM project_positions WHERE project_id = ? AND is_leader = 1",
+            ("project-a",),
+        )
+
         def responder(messages):
             text = json.dumps(messages, ensure_ascii=False)
             if "用户第一个明确需求" not in text:
@@ -83,7 +90,21 @@ async def test_product_slice_has_minimal_tools_and_host_writes_delivery(tmp_path
             return "页面文件已经完成，但本测试不启动产品"
 
         fake_llm.responder = responder
-        await service.chat("制作一个测试网站")
+        await service.runtime.execution_engine.blackboard_tasks.publish(
+            title="首个可访问产品：测试网站",
+            description="用户第一个明确需求：制作一个测试网站",
+            position_id=leader_position["id"],
+            source="test",
+            task_type="product_slice",
+        )
+
+        async def has_product_call():
+            return any(
+                "用户第一个明确需求" in json.dumps(call["messages"], ensure_ascii=False)
+                for call in fake_llm.calls
+            )
+
+        await wait_for(has_product_call)
         product_calls = [
             call for call in fake_llm.calls
             if "用户第一个明确需求" in json.dumps(call["messages"], ensure_ascii=False)

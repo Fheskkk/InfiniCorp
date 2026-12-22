@@ -100,12 +100,9 @@ def test_leader_progress_ui_and_retry_contract(api_src, socket_src):
         assert needle in run_card, f"处理卡片缺少用户可见信息：{needle}"
     assert "正在处理：" in strip
 
-    # 失败明确提示并支持重试；重试期间禁用，成功后不再重复重试
-    assert "execution_failure" in chat and "failure-card" in chat
-    assert "重试" in chat and "重试中…" in chat and "已重新处理" in chat
-    # 同一消息的多次失败/重试合并到消息下方：显示次数、每次尝试、原因与处理建议
+    # 失败提示统一在所属用户消息下方显示，不单独渲染系统失败消息
+    assert "failure-card" not in chat
     assert "MessageFailurePanel" in chat and "failureSummaries" in chat
-    assert "isAttachedFailure" in chat
     assert "groupFailuresByMessage" in failures and "summarizeMessageFailures" in failures
     assert "处理失败（已尝试" in failures and "正在重试" in failures
     assert "重试后已成功" in failures
@@ -116,7 +113,6 @@ def test_leader_progress_ui_and_retry_contract(api_src, socket_src):
     assert "executions/${executionId}/retry" in api_src
     assert "method: 'POST'" in api_src
     assert "leaderApi.retryExecution" in workspace
-    assert 'role="alert"' in chat
     assert ":executions=\"executions\"" in workspace and "@retry=\"onRetry\"" in workspace
 
     # 顶部状态实时更新，产品状态可实时刷新；完成提醒可开关
@@ -171,7 +167,7 @@ def test_model_config_api_paths_and_empty_prompt(api_src):
     assert "至少添加一个模型" in empty_banner
     assert "至少添加一个模型" in config_view
     assert "渠道名称" in config_view
-    assert "项目资源" in config_view
+    assert "公司资源" in config_view
 
 
 def test_project_resources_form_and_api_contract(api_src):
@@ -181,9 +177,19 @@ def test_project_resources_form_and_api_contract(api_src):
     assert "projectResourceApi" in api_src
     assert "/resources" in api_src
     assert "ProjectResourcesPanel" in workspace
-    assert "项目资源" in workspace
+    assert "公司资源" in workspace
     for needle in ("键", "值", "备注", "只能只读", "环境变量"):
         assert needle in panel
+
+def test_company_template_wizard_and_create_payload(api_src):
+    """新建公司时可以选择 ASR 转写模板，创建请求会带上 template。"""
+    view = _read("frontend/src/components/ProjectsView.vue")
+    assert "asr_transcribe" in view
+    assert "公司类型" in view
+    assert "projTemplate" in view
+    assert "template" in api_src
+    assert "projectApi.create(projName.value, projDesc.value, projTemplate.value)" in view
+
 
 # ─── 项目产品入口 ─────────────────────────────────────
 

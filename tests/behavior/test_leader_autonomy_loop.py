@@ -179,7 +179,8 @@ async def test_round_starts_with_context_read_and_counts(project, client, db, fa
         "pending": 0, "in_progress": 0, "done": 0, "failed": 0, "cancelled": 0,
     }
     assert detail["member_count"] == 0
-    assert detail["blackboard_count"] == 0
+    # 新公司创建时会写入 company:profile（业务范围与标准流程），这是第一条黑板条目
+    assert detail["blackboard_count"] == 1
 
     reply = await client.post(f"/projects/{pid}/chat", json={"content": "开始"})
     assert reply.status_code == 200

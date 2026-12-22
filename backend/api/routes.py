@@ -27,6 +27,7 @@ class CreateProjectRequest(BaseModel):
     """创建项目请求"""
     name: str = Field(min_length=1, max_length=120, pattern=r"\S")
     description: str = Field(default="", max_length=2000)
+    template: str = Field(default="custom", max_length=64)
 
 
 class UpdateProjectRequest(BaseModel):
@@ -540,9 +541,13 @@ async def websocket_endpoint(websocket: WebSocket, project_id: str):
 
 @router.post("/api/projects")
 async def create_project(request: CreateProjectRequest):
-    """创建项目：自动生成 Leader、建内置岗位并启动，返回项目与 Leader"""
+    """创建项目：自动生成 Leader、按公司模板初始化岗位并启动，返回项目与 Leader"""
     try:
-        return await controller.create_project(request.name, request.description)
+        return await controller.create_project(
+            request.name, request.description, template=request.template,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
     except Exception as e:

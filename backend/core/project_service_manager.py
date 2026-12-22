@@ -88,9 +88,19 @@ class ProjectServiceManager:
         pm = await get_project_manager()
         return await pm.get_project(project_id)
 
-    async def create_project(self, name: str, description: str) -> dict:
+    async def create_project(
+        self, name: str, description: str = "", template: Optional[str] = None,
+    ) -> dict:
+        from backend.core.company_templates import (
+            COMPANY_CREATED_PROMPT,
+            get_company_template,
+            resolve_company_description,
+            seed_company_template,
+        )
         from backend.core.talent_pool import get_talent_pool
 
+        template_def = get_company_template(template)
+        resolved_description = resolve_company_description(template_def, description)
         pool = await get_talent_pool()
         leader = await pool.create_leader(name)
         project_id = uuid.uuid4().hex[:8]
@@ -99,24 +109,34 @@ class ProjectServiceManager:
             store = ProjectStore(project_id, data_root=self.data_root)
             await store.initialize(
                 name=name,
-                description=description,
+                description=resolved_description,
                 leader_id_card=leader.id_card,
             )
             await store.save_agent_snapshot(leader)
             positions = PositionManager(store.db)
             await positions.create_leader_position(project_id, leader.id_card)
-            await store.close()
+            try:
+                await seed_company_template(
+                    project_id=project_id,
+                    template_id=template_def.id,
+                    name=name,
+                    description=resolved_description,
+                    workspace_dir=store.workspace_dir,
+                    positions=positions,
+                    pool=pool,
+                    snapshot_db=store.db,
+                    blackboard_db=store.db,
+                )
+            finally:
+                await store.close()
 
             pm = await get_project_manager()
             await pm.create_containerized_project(
-                project_id, name, description, leader.id_card,
+                project_id, name, resolved_description, leader.id_card,
             )
             await self.ensure_started(project_id)
             await self.trigger_round(
-                project_id,
-                "project_created",
-                "项目刚刚创建并启动。请向用户做首次说明：你理解的项目目标、下一步计划、"
-                "已安排的岗位与成员、以及需要用户决定的事项。",
+                project_id, "project_created", COMPANY_CREATED_PROMPT,
             )
             return {
                 "project": await pm.get_project(project_id),
@@ -341,17 +361,7 @@ class ProjectServiceManager:
         if project_id in self._services:
             return await self._service(project_id).get_live_state()
         response = await self._client(project_id).get("/internal/live-state")
-        if response.status_code < 400:
-            return response.json()
-        # 兼容尚未重建、还没提供实时状态接口的旧项目容器：用 Leader 状态兜底
-        leader_state = "working"
-        try:
-            leader_response = await self._client(project_id).get("/internal/leader")
-            if leader_response.status_code < 400:
-                leader_state = leader_response.json().get("state") or "working"
-        except Exception:
-            pass
-        return {"leader_state": leader_state, "executions": []}
+        return response.json()
 
     async def retry_execution(self, project_id: str, execution_id: str) -> dict:
         await self.ensure_started(project_id)

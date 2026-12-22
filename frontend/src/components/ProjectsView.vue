@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { projectApi, leaderApi } from '../api'
 import { overlayClose } from '../composables/useOverlayClose'
 
@@ -12,7 +12,32 @@ const wizard = ref(false)
 const wizardOverlay = overlayClose(() => { wizard.value = false })
 const projName = ref('')
 const projDesc = ref('')
+const projTemplate = ref('asr_transcribe')
 const busy = ref(false)
+
+const TEMPLATE_OPTIONS = [
+  {
+    value: 'asr_transcribe',
+    label: 'ASR 转写公司',
+    hint: '上传音频 → 团队转写 → 校对质检 → 交付文稿',
+    defaultName: 'ASR转写',
+    descPlaceholder: '用户上传音频，公司完成语音转写与质检，并把转写文稿交付给用户。',
+  },
+  {
+    value: 'custom',
+    label: '自定义公司',
+    hint: '自己描述公司业务范围，由 Leader 组织团队完成用户任务',
+    defaultName: '',
+    descPlaceholder: '说明公司做什么业务、接收什么输入、交付什么成果',
+  },
+]
+const currentTemplate = computed(() =>
+  TEMPLATE_OPTIONS.find(item => item.value === projTemplate.value) || TEMPLATE_OPTIONS[1])
+
+function onTemplateChange() {
+  const option = currentTemplate.value
+  if (!projName.value.trim() && option.defaultName) projName.value = option.defaultName
+}
 
 async function loadProjects() {
   try {
@@ -41,7 +66,7 @@ async function openProject(p: any) {
 }
 
 async function deleteProject(p: any) {
-  if (!confirm(`确定删除项目 "${p.name}"？`)) return
+  if (!confirm(`确定删除公司 "${p.name}"？`)) return
   try { await projectApi.remove(p.id); await loadProjects() }
   catch (e) { error.value = (e as Error).message }
 }
@@ -52,7 +77,8 @@ function startWizard() {
     return
   }
   wizard.value = true
-  projName.value = ''
+  projTemplate.value = 'asr_transcribe'
+  projName.value = 'ASR转写'
   projDesc.value = ''
   error.value = ''
 }
@@ -62,11 +88,11 @@ async function createProject() {
     error.value = '请先前往「智能体模型」添加模型渠道，并至少添加一个模型'
     return
   }
-  if (!projName.value.trim()) { error.value = '项目名称不能为空'; return }
+  if (!projName.value.trim()) { error.value = '公司名称不能为空'; return }
   busy.value = true
   error.value = ''
   try {
-    const data = await projectApi.create(projName.value, projDesc.value)
+    const data = await projectApi.create(projName.value, projDesc.value, projTemplate.value)
     wizard.value = false
     await loadProjects()
     emit('open', data.project.id)
@@ -81,10 +107,10 @@ onMounted(loadProjects)
   <div class="projects-view">
     <div class="view-header">
       <div>
-        <h2>🏢 项目</h2>
-        <p class="subtitle">新建项目后自动生成 Leader，由 Leader 接手目标、分工与推进</p>
+        <h2>🏢 公司</h2>
+        <p class="subtitle">新建公司并说明业务范围；用户提交任务或文件，公司组织团队完成并交付成果</p>
       </div>
-      <button class="primary-btn" @click="startWizard">+ 新建项目</button>
+      <button class="primary-btn" @click="startWizard">+ 新建公司</button>
     </div>
 
     <div v-if="error && !wizard" class="error-banner">{{ error }}</div>
@@ -98,21 +124,32 @@ onMounted(loadProjects)
         <div class="proj-desc">{{ p.description || '暂无描述' }}</div>
         <div class="proj-foot">
           <span class="proj-hint">
-            {{ p.status === 'archived' ? '点击重新开启' : p.status === 'completed' ? '点击继续与 Leader 对话' : '点击进入 Leader 对话' }}
+            {{ p.status === 'archived' ? '点击重新开启' : p.status === 'completed' ? '点击继续与 Leader 对话' : '点击进入公司与 Leader 对话' }}
           </span>
           <button class="mini-del" @click.stop="deleteProject(p)">删除</button>
         </div>
       </div>
-      <div v-if="projects.length === 0" class="empty">暂无项目，点击"新建项目"开始</div>
+      <div v-if="projects.length === 0" class="empty">暂无公司，点击“新建公司”开始</div>
     </div>
 
     <div v-if="wizard" class="modal-overlay" v-bind="wizardOverlay">
       <div class="modal wizard">
-        <h3>新建项目</h3>
-        <p class="subtitle">只填写项目名与描述，创建后直接进入 Leader 对话</p>
+        <h3>新建公司</h3>
+        <p class="subtitle">选择公司类型并填写业务说明，创建后直接进入公司与 Leader 对话</p>
         <div v-if="error" class="error-banner">{{ error }}</div>
-        <div class="form-group"><label>项目名称 *</label><input v-model="projName" placeholder="如：官网改版" /></div>
-        <div class="form-group"><label>项目描述</label><textarea v-model="projDesc" rows="4" placeholder="想做什么、期望结果是什么"></textarea></div>
+        <div class="form-group">
+          <label>公司类型</label>
+          <select v-model="projTemplate" @change="onTemplateChange">
+            <option v-for="option in TEMPLATE_OPTIONS" :key="option.value" :value="option.value">
+              {{ option.label }} —— {{ option.hint }}
+            </option>
+          </select>
+        </div>
+        <div class="form-group"><label>公司名称 *</label><input v-model="projName" placeholder="如：ASR转写" /></div>
+        <div class="form-group">
+          <label>公司业务</label>
+          <textarea v-model="projDesc" rows="4" :placeholder="currentTemplate.descPlaceholder"></textarea>
+        </div>
         <div class="modal-actions">
           <button class="ghost-btn" @click="wizard = false">取消</button>
           <button class="primary-btn" @click="createProject" :disabled="busy">
@@ -155,6 +192,6 @@ onMounted(loadProjects)
 .modal h3 { font-size: var(--font-xl); color: var(--text-primary); margin-bottom: var(--space-xs); }
 .form-group { margin-bottom: var(--space-md); }
 .form-group label { display: block; font-size: var(--font-xs); color: var(--text-secondary); margin-bottom: 4px; }
-.form-group input, .form-group textarea { width: 100%; }
+.form-group input, .form-group textarea, .form-group select { width: 100%; }
 .modal-actions { display: flex; justify-content: flex-end; gap: var(--space-sm); margin-top: var(--space-lg); }
 </style>

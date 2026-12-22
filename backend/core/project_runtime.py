@@ -64,6 +64,14 @@ def _tool_result_failed(result) -> bool:
     return result_failed(result)
 
 
+HEARTBEAT_PROMPT = (
+    "内部巡检：检查公司是否有未完成的工作（待处理/运行中/失败的任务、未交付的用户请求、"
+    "未验收的产物、需要返工的阻塞）。只在确实需要处理时调用工具推进；如果没有需要处理的"
+    "事项，直接用一行「巡检完成，无待办」结束。不要列出需要用户决定的事项，不要要求用户"
+    "确认，不要在回复里向用户汇报巡检过程。"
+)
+
+
 class ProjectRuntime:
     """单个项目的运行时上下文"""
 
@@ -148,6 +156,40 @@ class ProjectRuntime:
             await self.broadcast("leader_status", {"state": state})
         except Exception:
             pass
+
+    def note_activity(self) -> None:
+        """记录最近一次真实活动时间；空闲心跳据此判断是否真正空闲。"""
+        self._last_activity_at = datetime.now()
+
+    async def get_company_profile(self) -> Optional[dict]:
+        """读取公司业务与标准流程（company:profile 事实）。"""
+        from backend.core.company_templates import load_company_profile
+
+        return await load_company_profile(self.blackboard)
+
+    async def company_profile_text(self) -> str:
+        from backend.core.company_templates import format_company_profile
+
+        try:
+            profile = await self.get_company_profile()
+        except Exception:
+            return ""
+        return format_company_profile(profile)
+
+    async def _has_active_execution(self) -> bool:
+        """当前是否有排队/运行中的执行或轮次；有就不触发心跳。"""
+        if self._round_active or self._pending_triggers:
+            return True
+        if self.execution_engine is not None:
+            if self.execution_engine.running_count() > 0:
+                return True
+            row = await self.project_manager.db.fetch_one(
+                "SELECT COUNT(*) AS n FROM agent_executions "
+                "WHERE project_id = ? AND status IN ('queued', 'running')",
+                (self.project_id,),
+            )
+            return bool(row and int(row["n"]) > 0)
+        return False
 
     # ─── 启动：建沙箱 + 复制智能体进沙箱 ────────────────────
 
@@ -496,6 +538,9 @@ class ProjectRuntime:
             and row.get("leader_status") == "working"
             and self._heartbeat_due(now)
         ):
+            if await self._has_active_execution():
+                self.note_activity()
+                return {"heartbeat": False}
             await self.activity_log.append(
                 self.project_id,
                 "heartbeat",
@@ -505,11 +550,7 @@ class ProjectRuntime:
                 detail={"interval_seconds": self.heartbeat_seconds},
             )
             self._last_activity_at = now
-            await self.request_round(
-                "heartbeat",
-                "空闲心跳：请检查任务清单、成员状态、工作区文件与产品运行状态，判断是否需要继续推进；"
-                "如果无需推进，简要说明当前状态。",
-            )
+            await self.request_round("heartbeat", HEARTBEAT_PROMPT)
             return {"heartbeat": True}
         return {"heartbeat": False}
 
@@ -870,6 +911,11 @@ class ProjectRuntime:
                     f"- 第 {item['attempt']} 次（{item['status']}）：{text or '无产出'}"
                 )
             parts.append("你此前在本任务上的尝试：\n" + "\n".join(lines))
+        parts.append(
+            "交付要求：必须产出真实产物，并在回复里给出产物相对路径、关键结果和可核查证据；"
+            "文件类成果保存到工作区任务指定的路径。完成前自检产物存在且非空，"
+            "不得用口头说明代替产物；任务是否通过由后续独立质检/验收决定。"
+        )
         parts.append("请开始执行这个任务。")
         return "\n\n".join(parts)
 
@@ -1149,8 +1195,11 @@ class ProjectRuntime:
     # 会话方法见下方续写
     # __RUNTIME_CHAT_PLACEHOLDER__
 
-    async def _update_conversation_state(self, content: str) -> None:
-        """把目标连续性保存为独立事实，不依赖最近消息窗口推算。"""
+    async def _update_conversation_state(
+        self, content: str, attachments: Optional[list] = None,
+        message_id: Optional[str] = None,
+    ) -> None:
+        """把目标连续性与用户工作请求保存为独立事实，不依赖最近消息窗口推算。"""
         rows = await self.blackboard.read(block="facts", key="project:conversation")
         previous = {}
         if rows:
@@ -1159,10 +1208,46 @@ class ProjectRuntime:
                 previous = json.loads(detail.get("detail") or "{}")
             except (TypeError, ValueError):
                 previous = {}
+        attachments = list(attachments or [])
+        summary = (content or "").strip()
+        if not summary and attachments:
+            names = "、".join(
+                str(item.get("name") or item.get("path") or "")
+                for item in attachments if isinstance(item, dict)
+            )
+            summary = f"用户上传了文件：{names or '未命名文件'}"
+        project = None
+        try:
+            project = await self.project_manager.get_project(self.project_id)
+        except Exception:
+            project = None
+        orders = list(previous.get("work_orders") or [])
+        if summary or attachments:
+            orders.append({
+                "message_id": message_id,
+                "content": (content or "").strip(),
+                "summary": summary,
+                "attachments": [
+                    {
+                        "name": item.get("name") or "",
+                        "path": item.get("path") or "",
+                        "size": item.get("size"),
+                    }
+                    for item in attachments if isinstance(item, dict)
+                ],
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+            })
+            orders = orders[-20:]
         state = {
-            "original_goal": previous.get("original_goal") or content,
-            "current_need": content,
-            "unresolved_feedback": content,
+            "original_goal": (
+                previous.get("original_goal")
+                or summary
+                or (project or {}).get("description")
+                or ""
+            ),
+            "current_need": summary or previous.get("current_need", ""),
+            "unresolved_feedback": summary or previous.get("unresolved_feedback", ""),
+            "work_orders": orders,
         }
         await self.blackboard.write(
             "facts", "project:conversation", "项目目标与当前用户需求",
@@ -1289,39 +1374,6 @@ class ProjectRuntime:
         block = "\n".join(lines)
         return f"{text}\n\n{block}" if text else block
 
-    async def _ensure_first_product_slice(self, prompt: str) -> None:
-        """首个明确浏览器需求形成优先黑板任务，不等待完整团队。"""
-        if self.execution_engine is None or not self.leader_id_card:
-            return
-        if self.product is not None and self.product.info()["version"] > 0:
-            return
-        browser_words = ("网站", "网页", "前端", "页面", "浏览器", "Web", "web", "应用", "产品")
-        if not any(word in prompt for word in browser_words):
-            return
-        tasks = await self.execution_engine.blackboard_tasks.list()
-        if any(task.get("task_type") == "product_slice" for task in tasks):
-            return
-        leader_position = await self.project_manager.db.fetch_one(
-            "SELECT id FROM project_positions WHERE project_id = ? AND is_leader = 1 LIMIT 1",
-            (self.project_id,),
-        )
-        if leader_position is None:
-            raise RuntimeError("context_unavailable: 项目 Leader 岗位不存在")
-        await self.execution_engine.blackboard_tasks.publish(
-            title=f"首个可访问产品：{prompt[:40]}",
-            description=(
-                f"用户第一个明确需求：{prompt}\n\n"
-                "请直接完成最小但真实的浏览器产品切片，不等待招聘或完整团队。"
-                "页面必须包含与该需求相关的内容或交互，不能只是项目名、通用欢迎语或‘正在开发中’。"
-                "在项目工作区创建页面与必要后端，通过当前项目提供的产品管理能力配置并启动服务；"
-                "只有健康检查返回 200 才算完成。成功后说明版本和已实现内容；"
-                "产品入口由平台在项目工作区展示，不要在回复里写容器端口、内部服务地址或排查过程。"
-            ),
-            position_id=leader_position["id"],
-            source="system",
-            task_type="product_slice",
-        )
-
     async def leader_chat(
         self, content: str, chat_type: str = "group",
         attachments: Optional[list] = None,
@@ -1335,7 +1387,10 @@ class ProjectRuntime:
             content, chat_type, attachments=normalized,
             client_message_id=client_message_id,
         )
-        await self._update_conversation_state(content)
+        await self._update_conversation_state(
+            content, attachments=normalized, message_id=msg.id,
+        )
+        self.note_activity()
         leader = self.leader
         if leader is None:
             await self._emit_system_msg("⚠️ 本项目还没有 Leader，无法对话。")
@@ -1360,7 +1415,6 @@ class ProjectRuntime:
         metadata = {"message_id": msg.id, "chat_type": chat_type}
         if client_message_id:
             metadata["client_message_id"] = client_message_id
-        await self._ensure_first_product_slice(prompt)
         result = await self.request_round("user_message", prompt, metadata=metadata)
         text = result.get("content") or ""
         return {"results": {leader.id: text}} if text else {"results": {}}
@@ -1381,7 +1435,10 @@ class ProjectRuntime:
             content, "direct", attachments=normalized,
             client_message_id=client_message_id,
         )
-        await self._update_conversation_state(content)
+        await self._update_conversation_state(
+            content, attachments=normalized, message_id=msg.id,
+        )
+        self.note_activity()
         prompt = self._prompt_with_attachments(content, normalized)
         row = await self.project_manager.get_project(self.project_id)
         state = (row or {}).get("leader_status")
@@ -1400,7 +1457,6 @@ class ProjectRuntime:
         metadata = {"message_id": msg.id, "chat_type": "direct"}
         if client_message_id:
             metadata["client_message_id"] = client_message_id
-        await self._ensure_first_product_slice(prompt)
         result = await self.request_round("user_message", prompt, metadata=metadata)
         return result.get("content") or ""
 
@@ -1481,6 +1537,7 @@ class ProjectRuntime:
         self, trigger: str, prompt: str, metadata: Optional[dict] = None,
     ) -> dict:
         """请求一次 Leader 执行；容器路径与成员任务共用统一临时执行入口。"""
+        self.note_activity()
         if self.execution_engine is not None:
             if not self.leader_id_card:
                 return {"queued": False, "content": "", "error": "Leader 不存在"}
@@ -1582,9 +1639,17 @@ class ProjectRuntime:
             visible, meta = parse_leader_reply(
                 f"理解：{prompt}\n下一步：无\n已安排：无\n需要你决定：无"
             )
-            await self._emit_agent_msg(leader, visible, "group", meta=meta)
-            leader._conversation_history.append({"role": "user", "content": prompt})
-            leader._conversation_history.append({"role": "assistant", "content": visible})
+            if trigger == "heartbeat":
+                await self.activity_log.append(
+                    self.project_id, "leader_decision",
+                    action="内部巡检", result="info",
+                    agent_id=self.leader_id_card,
+                    detail={"round_id": round_id, "content": visible, "meta": meta},
+                )
+            else:
+                await self._emit_agent_msg(leader, visible, "group", meta=meta)
+                leader._conversation_history.append({"role": "user", "content": prompt})
+                leader._conversation_history.append({"role": "assistant", "content": visible})
             return {"round_id": round_id, "content": visible, "stop_queue": True}
 
         messages = await leader.context_builder.build(prompt, leader._conversation_history)
@@ -1603,6 +1668,7 @@ class ProjectRuntime:
         hard_stop = False
         empty_retries = 0
         empty_failed = False
+        sent_file = False
 
         leader.status = AgentStatus.THINKING
         await self.broadcast("agent_status", self.get_agents_info())
@@ -1720,6 +1786,8 @@ class ProjectRuntime:
                         "tool_call_id": tc["id"],
                         "content": result,
                     })
+                    if name == "send_file" and not failed:
+                        sent_file = True
 
                     if effect == "completed":
                         from backend.core.leader_runtime import render_completion_report
@@ -1751,6 +1819,7 @@ class ProjectRuntime:
             leader.status = AgentStatus.IDLE
 
         content = ""
+        internal_trigger = trigger in ("heartbeat", "task_delivered", "task_failed", "recovery")
         if budget_hit:
             await self._handle_budget_exhausted(round_id)
         elif completion_text is not None:
@@ -1770,21 +1839,47 @@ class ProjectRuntime:
                     "content": "",
                 },
             )
-            await self._emit_system_msg(
-                "⚠️ 模型本次没有返回内容，本轮已结束；请重试或继续对话。"
-            )
+            if not internal_trigger:
+                await self._emit_system_msg(
+                    "⚠️ 模型本次没有返回内容，本轮已结束；请重试或继续对话。"
+                )
         elif final_text is not None:
             visible, meta = parse_leader_reply(final_text)
             content = visible
-            await self._emit_agent_msg(leader, visible, "group", meta=meta)
-            leader._conversation_history.append({"role": "user", "content": prompt})
-            leader._conversation_history.append({"role": "assistant", "content": visible})
+            if trigger == "heartbeat":
+                await self.activity_log.append(
+                    self.project_id, "leader_decision",
+                    action="内部巡检", result="info",
+                    agent_id=self.leader_id_card,
+                    detail={"round_id": round_id, "content": visible, "meta": meta},
+                )
+            elif internal_trigger and sent_file:
+                await self.activity_log.append(
+                    self.project_id, "leader_decision",
+                    action="任务跟进", result="info",
+                    agent_id=self.leader_id_card,
+                    detail={"round_id": round_id, "content": visible, "meta": meta},
+                )
+            else:
+                await self._emit_agent_msg(leader, visible, "group", meta=meta)
+                leader._conversation_history.append({"role": "user", "content": prompt})
+                leader._conversation_history.append(
+                    {"role": "assistant", "content": visible}
+                )
             # 最后一个请求刚好用满当日额度：汇报动作结束后进入 budget_exhausted
             if await self.budget.is_at_limit():
                 budget_hit = True
                 await self._handle_budget_exhausted(round_id)
         elif limit_hit:
-            await self._emit_system_msg("本轮动作已达上限，已停止；下一次触发会开启新的一轮。")
+            if trigger == "heartbeat":
+                await self.activity_log.append(
+                    self.project_id, "round_limit",
+                    action="内部巡检轮次动作上限", result="info",
+                    agent_id=self.leader_id_card,
+                    detail={"round_id": round_id, "trigger": trigger},
+                )
+            else:
+                await self._emit_system_msg("本轮动作已达上限，已停止；下一次触发会开启新的一轮。")
 
         await self.broadcast("blackboard_update", await self.get_blackboard_view())
         await self.broadcast("agent_status", self.get_agents_info())

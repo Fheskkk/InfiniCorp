@@ -20,7 +20,9 @@ from backend.models.agent_profile import AgentProfile
 _META_BLOCK_RE = re.compile(r"```leader-meta\s*(\{.*?\})\s*```", re.S)
 _LABELS = ("理解", "下一步", "已安排", "需要你决定")
 _LABEL_RE = re.compile(
-    r"^[ \t]*(理解|下一步|已安排|需要你决定)[：:][ \t]*(.*)$", re.M
+    r"^[ \t]*(?:[*#]+)?[ \t]*(理解|下一步|已安排|需要你决定)[ \t]*(?:[*#]+)?[ \t]*"
+    r"[：:][ \t]*(.*)$",
+    re.M,
 )
 
 # 每轮最多 10000 个动作（工具调用或面向用户的汇报）
@@ -242,7 +244,8 @@ LEADER_TOOL_SCHEMAS = [
         "function": {
             "name": "complete_project",
             "description": (
-                "自评项目已经完成后调用：写出完整完成汇报并把项目置为已完成。"
+                "只有用户明确要求关闭公司或结束项目、且没有未完成工作时才调用："
+                "写出完整完成汇报并把项目置为已完成。交付完一项日常工作不要调用。"
                 "汇报必须包含 done / outputs / unfinished / team / task_stats 五个字段。"
             ),
             "parameters": {
@@ -881,6 +884,21 @@ class LeaderRuntime(RuntimeAgent):
                 return json.dumps(result, ensure_ascii=False), None
 
             if tool_name == "complete_project":
+                profile = None
+                if self.project_runtime is not None and hasattr(
+                    self.project_runtime, "get_company_profile"
+                ):
+                    try:
+                        profile = await self.project_runtime.get_company_profile()
+                    except Exception:
+                        profile = None
+                if isinstance(profile, dict) and profile.get("template") not in (None, "", "custom"):
+                    return json.dumps({
+                        "error": (
+                            "公司完成一项工作后应保持运行、等待下一项工作，不能结束项目；"
+                            "只有用户明确要求关闭公司或结束项目时才调用 complete_project。"
+                        )
+                    }, ensure_ascii=False), None
                 error = validate_completion_report(arguments)
                 if error:
                     return json.dumps({"error": error}, ensure_ascii=False), None

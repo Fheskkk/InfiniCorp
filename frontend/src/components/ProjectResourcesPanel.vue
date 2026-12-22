@@ -97,7 +97,7 @@ watch(() => props.projectId, load)
           placeholder="备注（智能体可见，说明这个变量的用途）"
         />
       </div>
-      <div v-if="rows.length === 0" class="res-empty">暂无项目资源</div>
+      <div v-if="rows.length === 0" class="res-empty">暂无公司资源</div>
     </template>
 
     <div class="res-actions">

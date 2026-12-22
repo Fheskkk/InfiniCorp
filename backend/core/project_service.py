@@ -125,10 +125,9 @@ class ProjectService:
                 self._started = True
                 self.store.append_runtime_log("项目运行时服务已启动")
                 if auto_recover and await self._should_auto_recover():
+                    from backend.core.company_templates import RECOVERY_PROMPT
                     asyncio.create_task(self.trigger_round(
-                        "recovery",
-                        "项目容器已重建。请检查任务清单、成员状态与工作区文件，继续推进；"
-                        "如无需推进，简要说明当前状态。",
+                        "recovery", RECOVERY_PROMPT,
                     ))
             except Exception:
                 await self.runtime.stop()

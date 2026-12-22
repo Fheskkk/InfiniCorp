@@ -3,7 +3,6 @@ import { ref, nextTick, watch, computed } from 'vue'
 import { fileApi, fileUrl } from '../api'
 import type { ExecutionSnapshot } from '../composables/useProjectSocket'
 import {
-  failureHint,
   groupFailuresByMessage,
   summarizeMessageFailures,
   type MessageFailureSummary,
@@ -115,42 +114,6 @@ watch(activeSignature, () => {
   if (nearBottom) scrollToBottom()
 })
 
-function isRetrying(executionId: string): boolean {
-  return Boolean(executionId) && props.retrying.includes(executionId)
-}
-
-function metaText(meta: Record<string, unknown> | null | undefined, key: string): string {
-  if (!meta) return ''
-  const value = meta[key]
-  return typeof value === 'string' ? value : ''
-}
-
-function executionsForFailure(meta: Record<string, unknown> | null | undefined): ExecutionSnapshot[] {
-  if (!meta) return []
-  const messageId = metaText(meta, 'message_id')
-  const clientMessageId = metaText(meta, 'client_message_id')
-  return Object.values(props.executions).filter(exec =>
-    (messageId && exec.message_id === messageId)
-    || (clientMessageId && exec.client_message_id === clientMessageId))
-}
-
-function failureRetrying(meta: Record<string, unknown> | null | undefined): boolean {
-  if (!meta) return false
-  if (isRetrying(metaText(meta, 'execution_id'))) return true
-  return executionsForFailure(meta).some(e => e.status === 'queued' || e.status === 'running')
-}
-
-function failureResolved(meta: Record<string, unknown> | null | undefined): boolean {
-  if (meta && meta.resolved === true) return true
-  return executionsForFailure(meta).some(e => e.status === 'succeeded')
-}
-
-function onRetryClick(meta: Record<string, unknown> | null | undefined) {
-  const executionId = metaText(meta, 'execution_id')
-  if (!executionId || failureRetrying(meta) || failureResolved(meta)) return
-  emit('retry', executionId)
-}
-
 const failureGrouping = computed(() => groupFailuresByMessage(props.messages))
 
 const failureSummaries = computed<Record<string, MessageFailureSummary>>(() => {
@@ -167,16 +130,6 @@ const failureSummaries = computed<Record<string, MessageFailureSummary>>(() => {
   }
   return result
 })
-
-function isAttachedFailure(msg: { id?: string } | null | undefined): boolean {
-  if (!msg?.id) return false
-  return failureGrouping.value.attachedIds.has(String(msg.id))
-}
-
-function orphanFailureHint(meta: Record<string, unknown> | null | undefined): string {
-  if (!meta) return ''
-  return failureHint(metaText(meta, 'error'), metaText(meta, 'hint'))
-}
 
 function onSummaryRetry(messageId: string) {
   const summary = failureSummaries.value[messageId]
@@ -354,7 +307,7 @@ function renderMarkdown(text: string) {
         <div class="empty-title">{{ chatMode === 'group' ? '与 Leader 对话' : '开始对话' }}</div>
         <div class="empty-desc">
           {{ chatMode === 'group'
-            ? '说明项目目标，Leader 会拆解任务、组织成员并汇报进展'
+            ? '上传音频等文件或说明工作需求，Leader 会组织公司团队处理并交付结果'
             : `与${currentTitle}直接沟通`
           }}
         </div>
@@ -366,29 +319,9 @@ function renderMarkdown(text: string) {
           <span>{{ new Date(msg.timestamp).toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' }) }}</span>
         </div>
 
-        <!-- 系统消息 -->
+        <!-- 系统消息：失败提示统一显示在所属用户消息下方，不单独渲染 -->
         <template v-if="msg.role === 'system'">
-          <template v-if="msg.meta?.kind === 'execution_failure'">
-            <!-- 已归属到用户消息的失败提示在消息下方统一展示；这里只兜底旧数据或找不到原消息的情况 -->
-            <div v-if="!isAttachedFailure(msg)" class="failure-card" role="alert">
-              <div class="failure-body">
-                <span class="failure-icon" aria-hidden="true">⚠️</span>
-                <div class="failure-content">
-                  <span class="failure-text">{{ msg.content }}</span>
-                  <span v-if="orphanFailureHint(msg.meta)" class="failure-hint">{{ orphanFailureHint(msg.meta) }}</span>
-                </div>
-              </div>
-              <button
-                v-if="msg.meta.retryable && !failureResolved(msg.meta)"
-                type="button"
-                class="retry-btn"
-                :disabled="failureRetrying(msg.meta)"
-                @click="onRetryClick(msg.meta)"
-              >{{ failureRetrying(msg.meta) ? '重试中…' : '重试' }}</button>
-              <span v-else-if="failureResolved(msg.meta)" class="retry-done">已重新处理</span>
-            </div>
-          </template>
-          <div v-else class="system-msg">
+          <div v-if="msg.meta?.kind !== 'execution_failure'" class="system-msg">
             <span class="system-text">{{ msg.content }}</span>
           </div>
         </template>
@@ -489,7 +422,7 @@ function renderMarkdown(text: string) {
         <input ref="fileInput" type="file" multiple class="file-input" @change="onFilePick" />
         <textarea
           v-model="inputText"
-          :placeholder="chatMode === 'group' ? '输入项目需求，或拖入文件...' : `对${currentTitle}说...`"
+          :placeholder="chatMode === 'group' ? '上传音频等文件，或说明工作需求...' : `对${currentTitle}说...`"
           rows="1"
           @keydown="handleKeydown"
           @compositionstart="isComposing = true"
@@ -762,70 +695,6 @@ function renderMarkdown(text: string) {
 .msg-text :deep(tr:first-child td) {
   font-weight: 600;
   color: var(--text-primary);
-}
-
-/* 执行失败卡片 */
-.failure-card {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-md);
-  align-self: center;
-  max-width: 85%;
-  padding: 10px 12px;
-  border-radius: var(--radius-lg);
-  background: rgba(248, 81, 73, 0.1);
-  border: 1px solid rgba(248, 81, 73, 0.35);
-  color: var(--text-primary);
-  font-size: var(--font-sm);
-}
-
-.failure-body {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-
-.failure-icon {
-  flex-shrink: 0;
-}
-
-.failure-content {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.failure-text {
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-.failure-hint {
-  line-height: 1.5;
-  color: #f0d0ce;
-  word-break: break-word;
-}
-
-.retry-btn {
-  flex-shrink: 0;
-  background: #9f2f2f;
-  color: #fff;
-  font-size: var(--font-xs);
-  padding: 3px 10px;
-  border-radius: var(--radius-sm);
-}
-
-.retry-btn:hover:not(:disabled) {
-  background: #b53232;
-}
-
-.retry-done {
-  flex-shrink: 0;
-  color: var(--text-secondary);
-  font-size: var(--font-xs);
 }
 
 /* 用户消息下方的执行过程卡片 */

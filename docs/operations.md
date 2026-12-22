@@ -17,7 +17,7 @@ python -m pytest -q
 
 平台模型渠道与模型在页面「智能体模型配置」中管理，只用于驱动容器内智能体自身的思考；
 默认保存在 `~/.infinicorp/config.json`（可用 `INFINICORP_CONFIG_PATH` 覆盖）；配置文件含 API 密钥，
-权限为 0600。项目产出的产品要调用的 LLM、ASR、搜索、SSH 等资源，由用户在项目工作区的「项目资源」
+权限为 0600。项目产出的产品要调用的 LLM、ASR、搜索、SSH 等资源，由用户在项目工作区的「公司资源」
 表单中填写，不要填在平台模型配置里。
 `.env` 用于服务参数（模板 `.env.example`，文件本身已 gitignore）。
 测试不会读取 `.env`：`tests/conftest.py` 会覆盖成假值，并使用临时模型配置路径。
@@ -59,7 +59,7 @@ python -m backend.main
 | 模型网关 | `host.docker.internal:8890`，模型网关令牌鉴权（与宿主桥令牌分开） |
 | 运行时配置 | 项目目录 `.infinicorp-runtime.json`（0600），只由项目服务进程读取，不进入容器环境变量 |
 | 模型配置 | 宿主 `~/.infinicorp/config.json`（默认初始为空，前端「智能体模型配置」管理） |
-| 项目资源 | 项目库 `project_resources` 表；键值注入容器命令与产品进程环境变量 |
+| 公司资源 | 项目库 `project_resources` 表；键值注入容器命令与产品进程环境变量 |
 
 容器停止、删除并重建后，项目服务按持久状态恢复；产品固定地址 `/products/{project_id}/`
 不随容器重建改变。产品上线后，平台前端会在项目工作区顶部直接展示完整可打开地址；容器内智能体
