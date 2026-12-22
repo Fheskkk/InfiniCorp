@@ -31,14 +31,39 @@ const emit = defineEmits<{
 
 const MAX_FILE_BYTES = 100 * 1024 * 1024
 
+interface UploadedFile {
+  name: string
+  size: number
+  path: string
+  mime?: string
+}
+
+interface PendingFile {
+  id: number
+  name: string
+  size: number
+  uploading: boolean
+  error: string
+  file: UploadedFile | null
+}
+
 const inputText = ref('')
 const messagesContainer = ref<HTMLElement | null>(null)
 const isComposing = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 const dragActive = ref(false)
-const uploading = ref(false)
+const pendingFiles = ref<PendingFile[]>([])
 const uploadError = ref('')
 let dragDepth = 0
+let pendingSeq = 0
+
+const uploading = computed(() => pendingFiles.value.some(item => item.uploading))
+const readyFiles = computed(() =>
+  pendingFiles.value.filter(item => !item.uploading && !item.error && item.file))
+const canSend = computed(() =>
+  props.connected
+  && !uploading.value
+  && (inputText.value.trim().length > 0 || readyFiles.value.length > 0))
 
 const currentTitle = computed(() => props.title || '公司')
 
@@ -120,40 +145,51 @@ function onSummaryRetry(messageId: string) {
 }
 
 function handleSend() {
+  if (!canSend.value) return
   const content = inputText.value.trim()
-  if (!content || !props.connected) return
+  const files = readyFiles.value.map(item => item.file).filter(Boolean)
+  if (!content && !files.length) return
 
-  emit('send', content, [])
+  emit('send', content, files)
   inputText.value = ''
+  pendingFiles.value = []
+  uploadError.value = ''
+}
+
+function patchPending(id: number, patch: Partial<PendingFile>) {
+  pendingFiles.value = pendingFiles.value.map(item =>
+    item.id === id ? { ...item, ...patch } : item)
+}
+
+function removePending(id: number) {
+  pendingFiles.value = pendingFiles.value.filter(item => item.id !== id)
 }
 
 async function uploadFiles(files: FileList | File[]) {
   const list = Array.from(files)
   if (!list.length || !props.connected) return
   uploadError.value = ''
-  const accepted: any[] = []
-  uploading.value = true
-  try {
-    for (const file of list) {
-      if (file.size > MAX_FILE_BYTES) {
-        uploadError.value = `单个文件不能超过 100MB：${file.name}`
-        continue
-      }
+  const jobs: Promise<void>[] = []
+  for (const file of list) {
+    if (file.size > MAX_FILE_BYTES) {
+      uploadError.value = `单个文件不能超过 100MB：${file.name}`
+      continue
+    }
+    const id = ++pendingSeq
+    pendingFiles.value.push({
+      id, name: file.name, size: file.size, uploading: true, error: '', file: null,
+    })
+    jobs.push((async () => {
       try {
         const result = await fileApi.upload(props.projectId, file)
-        accepted.push(result.file)
+        patchPending(id, { uploading: false, file: result.file })
       } catch (e: any) {
-        uploadError.value = e?.message || `上传失败：${file.name}`
+        patchPending(id, { uploading: false, error: e?.message || '上传失败' })
+        uploadError.value = `上传失败：${file.name}`
       }
-    }
-  } finally {
-    uploading.value = false
+    })())
   }
-  if (accepted.length) {
-    const caption = inputText.value.trim()
-    emit('send', caption, accepted)
-    inputText.value = ''
-  }
+  await Promise.all(jobs)
 }
 
 function triggerFilePick() {
@@ -252,7 +288,7 @@ function renderMarkdown(text: string) {
     @dragover="onDragOver"
     @drop="onDrop"
   >
-    <div v-if="dragActive" class="drop-overlay">松开以上传文件（单个文件不超过 100MB）</div>
+    <div v-if="dragActive" class="drop-overlay">松开以添加文件（单个文件不超过 100MB）</div>
     <!-- 头部 -->
     <div class="chat-header">
       <div class="header-left">
@@ -370,28 +406,49 @@ function renderMarkdown(text: string) {
 
     <!-- 输入区域 -->
     <div class="input-area">
-      <div v-if="uploading || uploadError" class="upload-status">
-        <span v-if="uploading">正在上传…</span>
-        <span v-if="uploadError" class="upload-error">{{ uploadError }}</span>
+      <div v-if="pendingFiles.length" class="pending-files">
+        <div
+          v-for="file in pendingFiles"
+          :key="file.id"
+          class="pending-file"
+          :class="{ error: !!file.error }"
+        >
+          <span class="file-icon">📎</span>
+          <span class="pending-name">{{ file.name }}</span>
+          <span class="pending-size">{{ formatSize(file.size) }}</span>
+          <span v-if="file.uploading" class="pending-state">上传中…</span>
+          <span v-else-if="file.error" class="pending-state error" :title="file.error">上传失败</span>
+          <button
+            type="button"
+            class="pending-remove"
+            title="移除文件"
+            aria-label="移除文件"
+            :disabled="file.uploading"
+            @click="removePending(file.id)"
+          >×</button>
+        </div>
+      </div>
+      <div v-if="uploadError" class="upload-status">
+        <span class="upload-error">{{ uploadError }}</span>
       </div>
       <div class="input-row">
         <button
           class="attach-btn"
-          title="上传文件（可拖入，单个不超过 100MB）"
+          title="添加文件（可拖入，单个不超过 100MB）"
           @click="triggerFilePick"
-          :disabled="!connected || uploading"
+          :disabled="!connected"
         >📎</button>
         <input ref="fileInput" type="file" multiple class="file-input" @change="onFilePick" />
         <textarea
           v-model="inputText"
-          placeholder="上传音频等文件，或说明工作需求..."
+          :placeholder="pendingFiles.length ? '补充说明后点击发送...' : '添加音频等文件，或说明工作需求...'"
           rows="1"
           @keydown="handleKeydown"
           @compositionstart="isComposing = true"
           @compositionend="isComposing = false"
           :disabled="!connected"
         ></textarea>
-        <button class="send-btn" @click="handleSend" :disabled="!connected || !inputText.trim() || uploading">
+        <button class="send-btn" @click="handleSend" :disabled="!canSend">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M22 2L11 13M22 2L15 22L11 13M22 2L2 9L11 13"/>
           </svg>
@@ -796,6 +853,64 @@ function renderMarkdown(text: string) {
   color: var(--accent-blue);
   font-size: var(--font-lg);
   pointer-events: none;
+}
+
+.pending-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-lg) 0;
+}
+
+.pending-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--font-xs);
+  color: var(--text-primary);
+}
+
+.pending-file.error {
+  border-color: rgba(248, 81, 73, 0.5);
+}
+
+.pending-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-size {
+  color: var(--text-muted);
+}
+
+.pending-state {
+  color: var(--text-muted);
+}
+
+.pending-state.error {
+  color: var(--status-error);
+}
+
+.pending-remove {
+  background: transparent;
+  color: var(--text-muted);
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.pending-remove:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.pending-remove:disabled {
+  opacity: 0.4;
 }
 
 .upload-status {

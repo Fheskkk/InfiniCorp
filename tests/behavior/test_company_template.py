@@ -20,6 +20,7 @@ from blackboard_helpers import (
     wait_for,
 )
 from backend.core.blackboard import Blackboard
+from backend.core.company_templates import load_company_profile
 from backend.core.controller import controller
 from backend.core.project_service_manager import ProjectServiceManager
 from backend.core.project_store import ProjectStore
@@ -97,6 +98,65 @@ async def test_asr_company_template_seeds_prompts_playbook_and_script(client, co
                 (await board.read_detail(prompt_rows[0]["id"]))["detail"]
             )
             assert "转写" in prompt_detail["content"]
+        finally:
+            await store.close()
+    finally:
+        await client.delete(f"/projects/{pid}")
+
+
+async def test_rename_container_company_updates_store_manifest_and_profile(
+    client, container_runtime,
+):
+    """容器项目的公司改名后，项目库、清单与黑板公司资料同步新名称，运行中的公司照常可用。"""
+    resp = await _create_company(client, "改名前公司", "asr_transcribe")
+    assert resp.status_code == 200, resp.text
+    pid = resp.json()["project"]["id"]
+    try:
+        new_name = "改名后公司"
+        updated = await client.put(f"/projects/{pid}", json={"name": new_name})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["project"]["name"] == new_name
+
+        store = ProjectStore(pid, data_root=container_runtime.data_root)
+        await store.open(read_only=True)
+        try:
+            assert (await store.get_project())["name"] == new_name
+            manifest = json.loads(store.manifest_path.read_text(encoding="utf-8"))
+            assert manifest["name"] == new_name
+            profile = await load_company_profile(Blackboard(pid, store.db))
+            assert profile is not None and profile["company_name"] == new_name
+        finally:
+            await store.close()
+
+        state = await client.get(f"/projects/{pid}/state")
+        assert state.status_code == 200, state.text
+        assert state.json()["blackboard"]["facts"]["entries"]
+    finally:
+        await client.delete(f"/projects/{pid}")
+
+
+async def test_rename_stopped_container_company_updates_store_and_manifest(
+    client, container_runtime,
+):
+    """停止运行的公司也能改名，下次启动前项目库与清单已经是新名称。"""
+    resp = await _create_company(client, "停止前公司", "custom", "整理资料")
+    assert resp.status_code == 200, resp.text
+    pid = resp.json()["project"]["id"]
+    try:
+        await container_runtime._stop_transport(pid)
+        new_name = "停止后新名"
+        updated = await client.put(f"/projects/{pid}", json={"name": new_name})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["project"]["name"] == new_name
+
+        store = ProjectStore(pid, data_root=container_runtime.data_root)
+        await store.open(read_only=True)
+        try:
+            assert (await store.get_project())["name"] == new_name
+            manifest = json.loads(store.manifest_path.read_text(encoding="utf-8"))
+            assert manifest["name"] == new_name
+            profile = await load_company_profile(Blackboard(pid, store.db))
+            assert profile is not None and profile["company_name"] == new_name
         finally:
             await store.close()
     finally:

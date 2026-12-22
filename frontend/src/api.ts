@@ -91,6 +91,8 @@ export const projectApi = {
   get: (id: string) => req(`/projects/${id}`),
   create: (name: string, description = '', template = 'custom') =>
     req('/projects', { method: 'POST', body: JSON.stringify({ name, description, template }) }),
+  update: (id: string, payload: { name?: string; description?: string }) =>
+    req(`/projects/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   remove: (id: string) => req(`/projects/${id}`, { method: 'DELETE' }),
   state: (id: string) => req(`/projects/${id}/state`),
   start: (id: string) => req(`/projects/${id}/start`, { method: 'POST' }),

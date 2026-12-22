@@ -86,6 +86,29 @@ async def test_identity_and_idempotent_initialize(tmp_path):
     await reopened.close()
 
 
+async def test_update_identity_updates_row_and_manifest(tmp_path):
+    """项目改名后，项目库里的名称和清单文件同步更新，创建时间与状态保持不变。"""
+    store = await _initialized(
+        tmp_path, created_at="2026-12-08T01:02:03", started=True,
+    )
+    try:
+        before = await store.get_project()
+        updated = await store.update_identity(name="新公司名")
+        assert updated is not None
+        assert updated["name"] == "新公司名"
+        assert updated["description"] == before["description"]
+        assert updated["created_at"] == before["created_at"]
+        assert updated["status"] == before["status"]
+        assert updated["started"] == before["started"]
+        manifest = json.loads(store.manifest_path.read_text(encoding="utf-8"))
+        assert manifest["name"] == "新公司名"
+        assert manifest["created_at"] == before["created_at"]
+        unchanged = await store.update_identity()
+        assert unchanged["name"] == "新公司名"
+    finally:
+        await store.close()
+
+
 async def test_self_contained_schema_has_only_current_tables(tmp_path):
     """项目库包含当前协作与持久事件表，不包含已移除的智能体/岗位/任务表。"""
     store = await _initialized(tmp_path)

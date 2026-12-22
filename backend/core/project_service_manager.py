@@ -250,6 +250,64 @@ class ProjectServiceManager:
             await self.ensure_started(project_id)
             return await self._client(project_id).request(method, path, **kwargs)
 
+    async def update_project(
+        self,
+        project_id: str,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Optional[dict]:
+        """更新公司名称/描述：同步项目库、清单、黑板公司资料与全局管理行。"""
+        pm = await get_project_manager()
+        existing = await pm.get_project(project_id)
+        if existing is None:
+            return None
+        service = self._services.get(project_id)
+        if service is not None and service.started:
+            await service.update_project(name, description)
+            return await pm.update_project(project_id, name, description)
+
+        running = False
+        if self._container_manager is not None:
+            try:
+                running = bool(
+                    self._container_manager.status(project_id).get("running")
+                )
+            except Exception:
+                running = False
+        if running:
+            response = await self._request(
+                project_id, "PUT", "/internal/project",
+                json={"name": name, "description": description},
+            )
+            if response.status_code < 400:
+                return await pm.update_project(project_id, name, description)
+
+        await self._update_project_store(project_id, name, description)
+        return await pm.update_project(project_id, name, description)
+
+    async def _update_project_store(
+        self,
+        project_id: str,
+        name: Optional[str],
+        description: Optional[str],
+    ) -> None:
+        from backend.core.blackboard import Blackboard
+        from backend.core.company_templates import update_company_profile
+
+        store = ProjectStore(project_id, data_root=self.data_root)
+        if not store.db_path.is_file():
+            return
+        await store.open()
+        try:
+            await store.update_identity(name=name, description=description)
+            await update_company_profile(
+                Blackboard(project_id, store.db),
+                name=name,
+                description=description,
+            )
+        finally:
+            await store.close()
+
     async def get_state(self, project_id: str) -> dict:
         await self.ensure_started(project_id)
         if project_id in self._services:

@@ -496,9 +496,10 @@ async def get_project(project_id: str):
 
 @router.put("/api/projects/{project_id}")
 async def update_project(project_id: str, request: UpdateProjectRequest):
-    """更新项目信息"""
-    pm = await get_project_manager()
-    project = await pm.update_project(project_id, request.name, request.description)
+    """更新项目信息（名称同步到公司资料与项目库）"""
+    project = await controller.update_project(
+        project_id, request.name, request.description,
+    )
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
     return {"project": project}

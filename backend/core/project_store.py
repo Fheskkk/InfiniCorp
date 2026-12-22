@@ -98,6 +98,44 @@ class ProjectStore:
         )
         await db.commit()
         project = await self.get_project()
+        self._write_manifest(project)
+        return project
+
+    async def update_identity(
+        self,
+        *,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Optional[dict]:
+        """更新项目名称或描述，并同步清单文件；项目不存在时返回 None。"""
+        await self.open()
+        project = await self.get_project()
+        if project is None:
+            return None
+        if name is None and description is None:
+            return project
+        updates = []
+        params = []
+        if name is not None:
+            updates.append("name = ?")
+            params.append(name)
+        if description is not None:
+            updates.append("description = ?")
+            params.append(description)
+        updates.append("updated_at = ?")
+        params.append(datetime.now().isoformat())
+        params.append(self.project_id)
+        await self._require_db().execute(
+            f"UPDATE projects SET {', '.join(updates)} WHERE id = ?",
+            tuple(params),
+        )
+        await self._require_db().commit()
+        updated = await self.get_project()
+        if updated is not None:
+            self._write_manifest(updated)
+        return updated
+
+    def _write_manifest(self, project: dict) -> None:
         manifest = {
             "project_id": self.project_id,
             "name": project["name"],
@@ -109,7 +147,6 @@ class ProjectStore:
             encoding="utf-8",
         )
         temporary.replace(self.manifest_path)
-        return project
 
     async def get_project(self) -> Optional[dict]:
         return await self._require_db().fetch_one(

@@ -175,6 +175,38 @@ def test_project_resources_form_and_api_contract(api_src):
     assert "智能体" not in panel
 
 
+def test_file_attachments_stay_in_composer_until_user_sends():
+    """拖入或选择文件后先留在输入区，可补充说明、移除文件，确认后再发送。"""
+    chat = _read("frontend/src/components/ChatPanel.vue")
+    assert "pendingFiles" in chat and "pending-file" in chat
+    assert "removePending" in chat and "移除文件" in chat
+    assert "松开以添加文件" in chat
+
+    upload_body = re.search(r"async function uploadFiles[\s\S]*?\n\}", chat)
+    assert upload_body, "ChatPanel.vue 中找不到 uploadFiles"
+    assert "emit('send'" not in upload_body.group(0), "文件上传完成后不应自动发送消息"
+
+    send_body = re.search(r"function handleSend\(\)[\s\S]*?\n\}", chat)
+    assert send_body, "ChatPanel.vue 中找不到 handleSend"
+    assert "readyFiles" in send_body.group(0)
+    assert "emit('send', content, files)" in send_body.group(0)
+    assert "canSend" in chat
+
+
+def test_company_name_can_be_renamed_from_list_and_workspace(api_src):
+    """公司列表和工作区都能修改公司名称，改名后立即显示新名称。"""
+    view = _read("frontend/src/components/ProjectsView.vue")
+    workspace = _read("frontend/src/components/ProjectWorkspace.vue")
+    assert "update:" in api_src and "method: 'PUT'" in api_src
+    assert "/projects/${id}" in api_src
+    for name, source in (("ProjectsView.vue", view), ("ProjectWorkspace.vue", workspace)):
+        assert "projectApi.update" in source, f"{name} 未调用改名接口"
+        assert "公司名称不能为空" in source, f"{name} 缺少空名称提示"
+        assert "保存" in source and "取消" in source
+    assert "重命名" in view
+    assert "修改公司名称" in workspace
+
+
 def test_company_template_wizard_and_create_payload(api_src):
     """新建公司时可以选择 ASR 转写模板，创建请求会带上 template。"""
     view = _read("frontend/src/components/ProjectsView.vue")

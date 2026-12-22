@@ -103,6 +103,34 @@ async def test_update_project_fields_and_validation(client, project):
     assert missing.status_code == 404
 
 
+async def test_rename_company_updates_profile_and_assembled_prompt(client, project):
+    """公司改名后，黑板公司资料与下一次组装的提示词都使用新名称。"""
+    p = await project("旧公司名")
+    old_name = p["name"]
+    new_name = f"新公司名-{uuid.uuid4().hex[:6]}"
+    response = await client.put(f"/projects/{p['id']}", json={"name": new_name})
+    assert response.status_code == 200, response.text
+    assert response.json()["project"]["name"] == new_name
+
+    runtime = controller.runtimes[p["id"]]
+    profile = await runtime.get_company_profile()
+    assert profile is not None, "公司资料事实不应丢失"
+    assert profile["company_name"] == new_name
+    profile_text = await runtime.company_profile_text()
+    assert f"公司名称：{new_name}" in profile_text
+    assert old_name not in profile_text
+
+    assembled = await runtime.program.assembler.assemble(
+        execution_id="rename-check",
+        kind="coordinator",
+        trigger="user_message",
+        input_text="你好",
+    )
+    system_text = "\n".join(str(m.get("content", "")) for m in assembled.messages)
+    assert f"公司名称：{new_name}" in system_text
+    assert old_name not in system_text
+
+
 async def test_create_validation_and_description_defaults(client):
     """创建校验 name 必填非空白与长度上限；description 可空；未知模板 400。"""
     for payload in ({}, {"name": ""}, {"name": "   "}, {"name": "x" * 121}):

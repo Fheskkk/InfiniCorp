@@ -123,6 +123,35 @@ class Controller:
                 shutil.rmtree(get_project_dir(project["id"]), ignore_errors=True)
             raise
 
+    async def update_project(
+        self,
+        project_id: str,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Optional[dict]:
+        """更新公司名称/描述，并同步公司资料；容器项目交给项目服务处理。"""
+        pm = await get_project_manager()
+        existing = await pm.get_project(project_id)
+        if not existing:
+            return None
+        if existing.get("runtime_mode") == "container":
+            return await self.get_project_services().update_project(
+                project_id, name, description,
+            )
+        project = await pm.update_project(project_id, name, description)
+        if project is None:
+            return None
+        from backend.core.company_templates import update_company_profile
+
+        runtime = self.runtimes.get(project_id)
+        board = (
+            runtime.blackboard
+            if runtime is not None
+            else Blackboard(project_id, pm.db)
+        )
+        await update_company_profile(board, name=name, description=description)
+        return project
+
     async def start_project(self, project_id: str) -> dict:
         from backend.core.project_manager import get_project_manager
 

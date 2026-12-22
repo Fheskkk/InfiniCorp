@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, watch, computed } from 'vue'
+import { ref, nextTick, onMounted, onBeforeUnmount, watch, computed } from 'vue'
 import { useProjectSocket, type ExecutionSnapshot } from '../composables/useProjectSocket'
 import { projectApi, runtimeApi, productApi, type ProjectProduct } from '../api'
 import ChatPanel from './ChatPanel.vue'
@@ -78,6 +78,11 @@ watch(rightPanel, (panel) => { if (panel === 'resources') resourcesOpened.value 
 const runtimeInfo = ref<any>(null)
 const product = ref<ProjectProduct | null>(null)
 const newLimit = ref<number | null>(null)
+const editingName = ref(false)
+const nameDraft = ref('')
+const nameSaving = ref(false)
+const nameError = ref('')
+const nameInput = ref<HTMLInputElement | null>(null)
 let pollTimer: number | undefined
 
 const modeLabel = computed(() =>
@@ -125,6 +130,58 @@ const canRaise = computed(() => runState.value === 'budget_exhausted')
 async function loadProject() {
   try { const d = await projectApi.get(props.projectId); project.value = d.project }
   catch { /* 忽略 */ }
+}
+
+function startRename() {
+  nameDraft.value = project.value?.name || ''
+  nameError.value = ''
+  editingName.value = true
+  nextTick(() => {
+    nameInput.value?.focus()
+    nameInput.value?.select()
+  })
+}
+
+function cancelRename() {
+  editingName.value = false
+  nameDraft.value = ''
+  nameError.value = ''
+}
+
+async function saveRename() {
+  if (nameSaving.value) return
+  const name = nameDraft.value.trim()
+  if (!name) {
+    nameError.value = '公司名称不能为空'
+    return
+  }
+  if (name === project.value?.name) {
+    cancelRename()
+    return
+  }
+  nameSaving.value = true
+  nameError.value = ''
+  try {
+    const data = await projectApi.update(props.projectId, { name })
+    project.value = data.project
+    editingName.value = false
+    nameDraft.value = ''
+  } catch (e: unknown) {
+    const err = e as { message?: string } | null
+    nameError.value = err?.message || '改名失败'
+  } finally {
+    nameSaving.value = false
+  }
+}
+
+function onNameKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault()
+    saveRename()
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    cancelRename()
+  }
 }
 
 async function loadRuntime() {
@@ -254,8 +311,35 @@ watch(() => props.projectId, (id) => {
     <div class="ws-head">
       <button class="back-btn" @click="emit('back')">← 公司</button>
       <div class="proj-meta">
-        <div class="proj-name">{{ project?.name || projectId }}</div>
-        <div class="proj-mode">{{ modeLabel }} · 持续运行</div>
+        <div v-if="editingName" class="name-editor">
+          <input
+            ref="nameInput"
+            v-model="nameDraft"
+            class="name-input"
+            maxlength="120"
+            placeholder="公司名称"
+            :disabled="nameSaving"
+            @keydown="onNameKeydown"
+          />
+          <button type="button" class="ctl-btn" :disabled="nameSaving" @click="saveRename">
+            {{ nameSaving ? '保存中…' : '保存' }}
+          </button>
+          <button type="button" class="ctl-btn" :disabled="nameSaving" @click="cancelRename">取消</button>
+          <span v-if="nameError" class="name-error">{{ nameError }}</span>
+        </div>
+        <template v-else>
+          <div class="proj-name-row">
+            <div class="proj-name">{{ project?.name || projectId }}</div>
+            <button
+              type="button"
+              class="rename-btn"
+              title="修改公司名称"
+              aria-label="修改公司名称"
+              @click="startRename"
+            >✎</button>
+          </div>
+          <div class="proj-mode">{{ modeLabel }} · 持续运行</div>
+        </template>
       </div>
       <span class="conn-dot" :class="{ on: connected }"></span>
 
@@ -325,7 +409,13 @@ watch(() => props.projectId, (id) => {
 .back-btn { background: var(--bg-tertiary); color: var(--text-secondary); font-size: var(--font-xs); padding: 4px 8px; border-radius: var(--radius-sm); }
 .back-btn:hover { color: var(--text-primary); }
 .proj-meta { flex: 1; min-width: 0; }
+.proj-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .proj-name { font-size: var(--font-base); font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rename-btn { background: transparent; color: var(--text-muted); font-size: var(--font-xs); padding: 2px 4px; flex-shrink: 0; }
+.rename-btn:hover { color: var(--text-accent); }
+.name-editor { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+.name-input { width: 220px; max-width: 40vw; font-size: var(--font-sm); padding: 4px 8px; }
+.name-error { color: var(--status-error); font-size: var(--font-xs); }
 .proj-mode { font-size: 10px; color: var(--text-muted); }
 .conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--status-error); flex-shrink: 0; }
 .conn-dot.on { background: var(--accent-green); box-shadow: 0 0 6px rgba(63,185,80,.5); }

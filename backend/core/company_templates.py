@@ -283,3 +283,35 @@ async def load_company_profile(blackboard: Blackboard) -> Optional[dict]:
         return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+async def update_company_profile(
+    blackboard: Blackboard,
+    *,
+    name: Optional[str] = None,
+    description: Optional[str] = None,
+) -> Optional[dict]:
+    """把公司改名或业务范围变更写回黑板 company:profile 事实。"""
+    profile = await load_company_profile(blackboard)
+    if not isinstance(profile, dict) or not profile:
+        return None
+    changed = False
+    if name is not None and profile.get("company_name") != name:
+        profile["company_name"] = name
+        changed = True
+    if description is not None and profile.get("mission") != description:
+        profile["mission"] = description
+        changed = True
+    if not changed:
+        return profile
+    existing = await blackboard.read(block="facts", key="company:profile")
+    summary = f"公司业务：{profile.get('mission') or profile.get('title') or ''}"
+    await blackboard.write(
+        "facts",
+        "company:profile",
+        summary,
+        detail=json.dumps(profile, ensure_ascii=False),
+        source="system",
+        supersedes=existing[0]["id"] if existing else None,
+    )
+    return profile

@@ -42,6 +42,11 @@ class ResourcesCommand(BaseModel):
     resources: list[dict] = []
 
 
+class ProjectUpdateCommand(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
 class ProjectService:
     """一个项目容器内只存在一个 ProjectService。"""
 
@@ -202,6 +207,23 @@ class ProjectService:
             raise RuntimeError("产品服务未初始化")
         return await runtime.product.action(command.action, command.model_dump())
 
+    async def update_project(
+        self, name: Optional[str] = None, description: Optional[str] = None,
+    ) -> dict:
+        from backend.core.blackboard import Blackboard
+        from backend.core.company_templates import update_company_profile
+
+        project = await self.store.update_identity(name=name, description=description)
+        if project is None:
+            return {"error": "项目不存在", "status_code": 404}
+        board = (
+            self.runtime.blackboard
+            if self.runtime is not None
+            else Blackboard(self.project_id, self.store.db)
+        )
+        await update_company_profile(board, name=name, description=description)
+        return {"project": project}
+
     async def get_resources(self) -> dict:
         from backend.core.project_resources import list_resources
 
@@ -352,6 +374,13 @@ def create_project_service_app(service: ProjectService) -> FastAPI:
     @app.get("/internal/project")
     async def project():
         return {"project": await service.store.get_project()}
+
+    @app.put("/internal/project")
+    async def update_project(command: ProjectUpdateCommand):
+        result = await service.update_project(command.name, command.description)
+        if result.get("status_code") == 404:
+            raise HTTPException(status_code=404, detail=result.get("error", "项目不存在"))
+        return result
 
     @app.post("/internal/chat")
     async def chat(command: ChatCommand):

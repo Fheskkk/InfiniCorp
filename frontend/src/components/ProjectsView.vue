@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, nextTick, onMounted } from 'vue'
 import { projectApi, runtimeApi } from '../api'
 import { overlayClose } from '../composables/useOverlayClose'
+
+interface ProjectRow {
+  id: string
+  name: string
+  description?: string | null
+  status: string
+}
 
 const props = defineProps<{ modelsConfigured?: boolean }>()
 const emit = defineEmits<{ open: [projectId: string] }>()
@@ -14,6 +21,10 @@ const projName = ref('')
 const projDesc = ref('')
 const projTemplate = ref('asr_transcribe')
 const busy = ref(false)
+const renamingId = ref('')
+const renameDraft = ref('')
+const renameSaving = ref(false)
+const renameError = ref('')
 
 const TEMPLATE_OPTIONS = [
   {
@@ -71,6 +82,59 @@ async function deleteProject(p: any) {
   catch (e) { error.value = (e as Error).message }
 }
 
+function startRename(p: ProjectRow) {
+  renamingId.value = p.id
+  renameDraft.value = p.name
+  renameError.value = ''
+  nextTick(() => {
+    const input = document.getElementById(`rename-input-${p.id}`) as HTMLInputElement | null
+    input?.focus()
+    input?.select()
+  })
+}
+
+function cancelRename() {
+  renamingId.value = ''
+  renameDraft.value = ''
+  renameError.value = ''
+}
+
+async function saveRename(p: ProjectRow) {
+  if (renameSaving.value) return
+  const name = renameDraft.value.trim()
+  if (!name) {
+    renameError.value = '公司名称不能为空'
+    return
+  }
+  if (name === p.name) {
+    cancelRename()
+    return
+  }
+  renameSaving.value = true
+  renameError.value = ''
+  try {
+    const data = await projectApi.update(p.id, { name })
+    const index = projects.value.findIndex(item => item.id === p.id)
+    if (index >= 0) projects.value[index] = { ...projects.value[index], ...data.project }
+    cancelRename()
+  } catch (e) {
+    renameError.value = (e as Error).message || '改名失败'
+  } finally {
+    renameSaving.value = false
+  }
+}
+
+function onRenameKeydown(e: KeyboardEvent, p: ProjectRow) {
+  if (e.isComposing) return
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    saveRename(p)
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    cancelRename()
+  }
+}
+
 function startWizard() {
   if (props.modelsConfigured === false) {
     error.value = '请先前往「模型配置」添加模型渠道，并至少添加一个模型'
@@ -118,15 +182,36 @@ onMounted(loadProjects)
     <div class="project-grid">
       <div v-for="p in projects" :key="p.id" class="project-card" @click="openProject(p)">
         <div class="proj-top">
-          <div class="proj-name">{{ p.name }}</div>
-          <span class="status-badge" :class="p.status">{{ statusLabel(p) }}</span>
+          <div v-if="renamingId === p.id" class="rename-editor" @click.stop>
+            <input
+              :id="`rename-input-${p.id}`"
+              v-model="renameDraft"
+              class="rename-input"
+              maxlength="120"
+              placeholder="公司名称"
+              :disabled="renameSaving"
+              @keydown="onRenameKeydown($event, p)"
+            />
+            <button type="button" class="mini-action" :disabled="renameSaving" @click="saveRename(p)">
+              {{ renameSaving ? '保存中…' : '保存' }}
+            </button>
+            <button type="button" class="mini-action" :disabled="renameSaving" @click="cancelRename">取消</button>
+          </div>
+          <template v-else>
+            <div class="proj-name">{{ p.name }}</div>
+            <span class="status-badge" :class="p.status">{{ statusLabel(p) }}</span>
+          </template>
         </div>
+        <div v-if="renamingId === p.id && renameError" class="rename-error">{{ renameError }}</div>
         <div class="proj-desc">{{ p.description || '暂无描述' }}</div>
         <div class="proj-foot">
           <span class="proj-hint">
             {{ p.status === 'archived' ? '点击重新开启' : '点击进入公司对话' }}
           </span>
-          <button class="mini-del" @click.stop="deleteProject(p)">删除</button>
+          <div class="card-actions">
+            <button class="mini-action" @click.stop="startRename(p)">重命名</button>
+            <button class="mini-del" @click.stop="deleteProject(p)">删除</button>
+          </div>
         </div>
       </div>
       <div v-if="projects.length === 0" class="empty">暂无公司，点击“新建公司”开始</div>
@@ -183,8 +268,15 @@ onMounted(loadProjects)
 .proj-desc { font-size: var(--font-sm); color: var(--text-secondary); line-height: 1.5; min-height: 34px; }
 .proj-foot { display: flex; justify-content: space-between; align-items: center; margin-top: var(--space-md); }
 .proj-hint { font-size: var(--font-xs); color: var(--text-accent); }
+.card-actions { display: flex; align-items: center; gap: 4px; }
+.mini-action { background: transparent; color: var(--text-muted); font-size: var(--font-xs); padding: 2px 6px; }
+.mini-action:hover:not(:disabled) { color: var(--text-accent); }
+.mini-action:disabled { opacity: 0.5; }
 .mini-del { background: transparent; color: var(--text-muted); font-size: var(--font-xs); padding: 2px 6px; }
 .mini-del:hover { color: var(--accent-red); }
+.rename-editor { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.rename-input { flex: 1; min-width: 0; font-size: var(--font-sm); padding: 4px 8px; }
+.rename-error { color: var(--status-error); font-size: var(--font-xs); margin-bottom: var(--space-xs); }
 .empty { grid-column: 1/-1; text-align: center; padding: var(--space-2xl); color: var(--text-muted); }
 
 .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 1000; }
